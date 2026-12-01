@@ -2,10 +2,16 @@
 import { onMounted, onUnmounted } from 'vue'
 import { RouterView } from 'vue-router'
 import AppHeader from '@/components/AppHeader.vue'
-import { startSessionMonitor, stopSessionMonitor } from '@/services/session'
+import { fetchCurrentAuthUser } from '@/services/authApi'
+import { startSessionMonitor, stopSessionMonitor, verifySessionOrExpire } from '@/services/session'
 
 onMounted(() => {
   startSessionMonitor()
+  if (verifySessionOrExpire()) {
+    void fetchCurrentAuthUser().catch(() => {
+      // 401 wordt al centraal afgehandeld door apiClient; netwerk/cold-start blokkeert render niet
+    })
+  }
 })
 
 onUnmounted(() => {

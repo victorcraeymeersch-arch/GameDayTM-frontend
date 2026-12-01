@@ -28,30 +28,35 @@ interface RawPlayerDashboard {
 }
 
 export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
-  const raw = await apiRequest<RawPlayerDashboard>('/api/player/me', {
+  const raw = await apiRequest<RawPlayerDashboard | null>('/api/player/me', {
     method: 'GET',
     auth: true,
     timeoutMs: 15_000,
   })
 
-  const rawPlayer = raw.player ?? raw.user ?? raw
+  const safeRaw = raw ?? {}
+  const rawPlayer = safeRaw.player ?? safeRaw.user ?? safeRaw
 
   return {
     player: {
-      id: rawPlayer.id ?? '',
-      username: rawPlayer.username ?? '',
-      displayName: rawPlayer.displayName ?? rawPlayer.username ?? 'Speler',
-      role: rawPlayer.role ?? 'PLAYER',
-      rank: Number(rawPlayer.rank ?? 0),
-      points: Number(rawPlayer.points ?? 0),
-      monopolyCash: Number(rawPlayer.monopolyCash ?? 0),
-      secretMission: rawPlayer.secretMission ?? null,
-      secretMissionStatus: rawPlayer.secretMissionStatus ?? 'ACTIVE',
+      id: rawPlayer?.id ?? '',
+      username: rawPlayer?.username ?? '',
+      displayName: rawPlayer?.displayName ?? rawPlayer?.username ?? 'Speler',
+      role: rawPlayer?.role ?? 'PLAYER',
+      rank: Number(rawPlayer?.rank ?? 0),
+      points: Number(rawPlayer?.points ?? 0),
+      monopolyCash: Number(rawPlayer?.monopolyCash ?? 0),
+      secretMission: rawPlayer?.secretMission ?? null,
+      secretMissionStatus: rawPlayer?.secretMissionStatus ?? 'ACTIVE',
     },
-    activeRound: raw.activeRound ?? null,
-    mySubmission: raw.mySubmission ?? raw.submission ?? null,
-    recentActivity: raw.recentActivity ?? raw.activities ?? [],
-    powerups: raw.powerups ?? [],
+    activeRound: safeRaw.activeRound ?? null,
+    mySubmission: safeRaw.mySubmission ?? safeRaw.submission ?? null,
+    recentActivity: Array.isArray(safeRaw.recentActivity)
+      ? safeRaw.recentActivity
+      : Array.isArray(safeRaw.activities)
+        ? safeRaw.activities
+        : [],
+    powerups: Array.isArray(safeRaw.powerups) ? safeRaw.powerups : [],
   }
 }
 

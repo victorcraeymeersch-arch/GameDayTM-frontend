@@ -6,8 +6,15 @@ import {
   verifySessionOrExpire,
 } from '@/services/session'
 
-const RAW_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim()
-export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '')
+export const DEFAULT_API_BASE_URL = 'https://gamedaytm-backend.onrender.com'
+
+function normalizeBaseUrl(rawUrl: string | undefined): string {
+  const trimmed = (rawUrl ?? '').trim()
+  if (!trimmed) return DEFAULT_API_BASE_URL
+  return trimmed.replace(/\/+$/, '').replace(/\/api$/i, '')
+}
+
+export const API_BASE_URL = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL)
 
 export class ApiError extends Error {
   readonly status: number
@@ -41,6 +48,7 @@ export interface RequestOptions {
   body?: unknown
   auth?: boolean
   timeoutMs?: number
+  hostKey?: string
   /**
    * Indien false wordt een fout op deze request niet als globale backend-storing gemarkeerd.
    */
@@ -111,9 +119,25 @@ export function useApiStatus() {
   }
 }
 
-function buildUrl(path: string): string {
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`
+export function buildApiUrl(path: string): string {
+  const collapsedSlashes = path.trim().replace(/\/{2,}/g, '/')
+  const withLeadingSlash = collapsedSlashes.startsWith('/')
+    ? collapsedSlashes
+    : `/${collapsedSlashes}`
+  const normalizedPath = withLeadingSlash.replace(/^\/api\/api(\/|$)/i, '/api$1')
   return `${API_BASE_URL}${normalizedPath}`
+}
+
+function resolveHostKey(explicitHostKey?: string): string | null {
+  if (explicitHostKey?.trim()) return explicitHostKey.trim()
+  const envKey = import.meta.env.VITE_HOST_KEY?.trim()
+  if (envKey) return envKey
+  try {
+    const storedKey = localStorage.getItem('hostKey')?.trim()
+    return storedKey || null
+  } catch {
+    return null
+  }
 }
 
 async function parseErrorBody(response: Response): Promise<{ message?: string; details?: unknown }> {
@@ -131,7 +155,14 @@ async function parseErrorBody(response: Response): Promise<{ message?: string; d
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, auth = true, timeoutMs = 15_000, trackHealth = true } = options
+  const {
+    method = 'GET',
+    body,
+    auth = true,
+    timeoutMs = 15_000,
+    hostKey,
+    trackHealth = true,
+  } = options
 
   let token: string | null = null
   if (auth) {
@@ -159,8 +190,14 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     headers['Authorization'] = `Bearer ${token}`
   }
 
+  const resolvedUrl = buildApiUrl(path)
+  const effectiveHostKey = resolveHostKey(hostKey)
+  if (effectiveHostKey && (hostKey || resolvedUrl.includes('/api/host'))) {
+    headers['X-Host-Key'] = effectiveHostKey
+  }
+
   try {
-    const response = await fetch(buildUrl(path), {
+    const response = await fetch(resolvedUrl, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,

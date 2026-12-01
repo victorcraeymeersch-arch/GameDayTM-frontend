@@ -20,9 +20,33 @@ interface SessionState {
   expiredNotice: string | null
 }
 
+function safeGetItem(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function safeSetItem(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
+function safeRemoveItem(key: string): void {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    // ignore
+  }
+}
+
 function readStoredUser(): AuthUser | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.user)
+    const raw = safeGetItem(STORAGE_KEYS.user)
     if (!raw) return null
     return JSON.parse(raw) as AuthUser
   } catch {
@@ -31,9 +55,9 @@ function readStoredUser(): AuthUser | null {
 }
 
 function clearStorage(): void {
-  localStorage.removeItem(STORAGE_KEYS.token)
-  localStorage.removeItem(STORAGE_KEYS.expiresAt)
-  localStorage.removeItem(STORAGE_KEYS.user)
+  safeRemoveItem(STORAGE_KEYS.token)
+  safeRemoveItem(STORAGE_KEYS.expiresAt)
+  safeRemoveItem(STORAGE_KEYS.user)
 }
 
 export function isTimestampValid(expiresAt: string | null, referenceNow = Date.now()): boolean {
@@ -44,8 +68,8 @@ export function isTimestampValid(expiresAt: string | null, referenceNow = Date.n
 }
 
 const state = reactive<SessionState>({
-  token: localStorage.getItem(STORAGE_KEYS.token),
-  expiresAt: localStorage.getItem(STORAGE_KEYS.expiresAt),
+  token: safeGetItem(STORAGE_KEYS.token),
+  expiresAt: safeGetItem(STORAGE_KEYS.expiresAt),
   user: readStoredUser(),
   nowMs: Date.now(),
   expiredNotice: null,
@@ -74,6 +98,13 @@ export function clearExpiredNotice(): void {
   state.expiredNotice = null
 }
 
+export function updateStoredUser(user: AuthUser): void {
+  if (!user) return
+  const merged = { ...(state.user ?? {}), ...user } as AuthUser
+  safeSetItem(STORAGE_KEYS.user, JSON.stringify(merged))
+  state.user = merged
+}
+
 export function saveSession(loginData: LoginResponse): StoredSession {
   const computedExpiresAt = new Date(Date.now() + SESSION_DURATION_MS).toISOString()
   const expiresAt =
@@ -81,9 +112,9 @@ export function saveSession(loginData: LoginResponse): StoredSession {
       ? loginData.expiresAt
       : computedExpiresAt
 
-  localStorage.setItem(STORAGE_KEYS.token, loginData.token)
-  localStorage.setItem(STORAGE_KEYS.expiresAt, expiresAt)
-  localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(loginData.user))
+  safeSetItem(STORAGE_KEYS.token, loginData.token)
+  safeSetItem(STORAGE_KEYS.expiresAt, expiresAt)
+  safeSetItem(STORAGE_KEYS.user, JSON.stringify(loginData.user))
 
   state.token = loginData.token
   state.expiresAt = expiresAt

@@ -64,11 +64,12 @@ export async function sendPowerupOrSabotage(payload: SendPowerupPayload): Promis
 }
 
 export async function fetchHostRounds(): Promise<Round[]> {
-  const res = await apiRequest<Round[] | { rounds: Round[] }>('/api/host/rounds', {
+  const res = await apiRequest<Round[] | { rounds?: Round[] } | null>('/api/host/rounds', {
     method: 'GET',
     auth: true,
   })
-  return Array.isArray(res) ? res : (res.rounds ?? [])
+  if (!res) return []
+  return Array.isArray(res) ? res : Array.isArray(res.rounds) ? res.rounds : []
 }
 
 export async function createHostRound(payload: UpsertRoundPayload): Promise<Round> {
@@ -96,14 +97,15 @@ export async function updateHostRound(
 }
 
 export async function fetchRoundSubmissions(roundId: string): Promise<RoundSubmission[]> {
-  const res = await apiRequest<RoundSubmission[] | { submissions: RoundSubmission[] }>(
+  const res = await apiRequest<RoundSubmission[] | { submissions?: RoundSubmission[] } | null>(
     `/api/host/rounds/${encodeURIComponent(roundId)}/submissions`,
     {
       method: 'GET',
       auth: true,
     },
   )
-  return Array.isArray(res) ? res : (res.submissions ?? [])
+  if (!res) return []
+  return Array.isArray(res) ? res : Array.isArray(res.submissions) ? res.submissions : []
 }
 
 export async function gradeSubmission(payload: GradeSubmissionPayload): Promise<RoundSubmission> {
@@ -121,14 +123,15 @@ export async function gradeSubmission(payload: GradeSubmissionPayload): Promise<
 }
 
 export async function fetchHostPlayers(): Promise<HostPlayerRecord[]> {
-  const res = await apiRequest<HostPlayerRecord[] | { players: HostPlayerRecord[] }>(
+  const res = await apiRequest<HostPlayerRecord[] | { players?: HostPlayerRecord[] } | null>(
     '/api/host/players',
     {
       method: 'GET',
       auth: true,
     },
   )
-  return Array.isArray(res) ? res : (res.players ?? [])
+  if (!res) return []
+  return Array.isArray(res) ? res : Array.isArray(res.players) ? res.players : []
 }
 
 export async function createHostPlayer(payload: CreatePlayerPayload): Promise<HostPlayerRecord> {
