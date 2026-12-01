@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { SUBMISSION_SCORE_PRESETS } from '@/config/gameModules'
+import { getReadableApiError } from '@/services/apiClient'
 import { fetchRoundSubmissions, gradeSubmission } from '@/services/hostApi'
 import type { Round, RoundSubmission } from '@/types/gameday'
 import { formatBuiltInType, formatRelativeTime } from '@/utils/formatters'
@@ -107,13 +109,13 @@ async function handleSaveGrade(sub: RoundSubmission) {
       `Beoordeling opgeslagen voor ${sub.displayName || sub.username || 'speler'} (${draft.pointsAwarded} ptn).`,
     )
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Opslaan beoordeling mislukt.')
+    emit('error', getReadableApiError(err, 'Opslaan beoordeling mislukt.'))
   } finally {
     savingId.value = null
   }
 }
 
-const SCORE_PRESETS = [0, 5, 10, 15, 20]
+const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
 </script>
 
 <template>

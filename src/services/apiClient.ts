@@ -1,3 +1,4 @@
+import { computed, reactive } from 'vue'
 import {
   SESSION_EXPIRED_MESSAGE,
   expireSession,
@@ -40,6 +41,74 @@ export interface RequestOptions {
   body?: unknown
   auth?: boolean
   timeoutMs?: number
+  /**
+   * Indien false wordt een fout op deze request niet als globale backend-storing gemarkeerd.
+   */
+  trackHealth?: boolean
+}
+
+interface ApiHealthState {
+  isBackendWaking: boolean
+  lastErrorMessage: string | null
+  lastErrorStatus: number | null
+  lastSuccessAt: string | null
+  consecutiveFailures: number
+}
+
+const apiHealth = reactive<ApiHealthState>({
+  isBackendWaking: false,
+  lastErrorMessage: null,
+  lastErrorStatus: null,
+  lastSuccessAt: null,
+  consecutiveFailures: 0,
+})
+
+function markBackendHealthy(): void {
+  apiHealth.isBackendWaking = false
+  apiHealth.lastErrorMessage = null
+  apiHealth.lastErrorStatus = null
+  apiHealth.lastSuccessAt = new Date().toISOString()
+  apiHealth.consecutiveFailures = 0
+}
+
+function recordBackendFailure(error: ApiError): void {
+  if (error.isSessionExpired) return
+  if (error.isColdStart || error.isNetworkError || error.status >= 500) {
+    apiHealth.isBackendWaking = true
+    apiHealth.lastErrorMessage = error.message
+    apiHealth.lastErrorStatus = error.status
+    apiHealth.consecutiveFailures += 1
+  }
+}
+
+export function clearApiHealthError(): void {
+  apiHealth.isBackendWaking = false
+  apiHealth.lastErrorMessage = null
+  apiHealth.lastErrorStatus = null
+}
+
+export function getReadableApiError(
+  error: unknown,
+  fallback = 'Er ging iets mis bij het communiceren met de GameDay™ API.',
+): string {
+  if (error instanceof ApiError) {
+    return error.message
+  }
+  if (error instanceof Error && error.message) {
+    return error.message
+  }
+  return fallback
+}
+
+export function useApiStatus() {
+  return {
+    isBackendWaking: computed(() => apiHealth.isBackendWaking),
+    lastErrorMessage: computed(() => apiHealth.lastErrorMessage),
+    lastErrorStatus: computed(() => apiHealth.lastErrorStatus),
+    lastSuccessAt: computed(() => apiHealth.lastSuccessAt),
+    consecutiveFailures: computed(() => apiHealth.consecutiveFailures),
+    clearApiHealthError,
+  }
 }
 
 function buildUrl(path: string): string {
@@ -62,7 +131,7 @@ async function parseErrorBody(response: Response): Promise<{ message?: string; d
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, auth = true, timeoutMs = 15_000 } = options
+  const { method = 'GET', body, auth = true, timeoutMs = 15_000, trackHealth = true } = options
 
   let token: string | null = null
   if (auth) {
@@ -111,7 +180,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
         })
       }
 
-      throw new ApiError(
+      const apiError = new ApiError(
         errorData.message ??
           (isWarmupStatus
             ? 'De server wordt opgestart op Render. Probeer het zo opnieuw.'
@@ -122,6 +191,15 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
           details: errorData.details,
         },
       )
+
+      if (trackHealth) {
+        recordBackendFailure(apiError)
+      }
+      throw apiError
+    }
+
+    if (trackHealth) {
+      markBackendHealthy()
     }
 
     if (response.status === 204) {
@@ -141,7 +219,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     }
 
     const isAbort = error instanceof DOMException && error.name === 'AbortError'
-    throw new ApiError(
+    const networkError = new ApiError(
       isAbort
         ? 'Backend reageert traag (mogelijk Render cold-start).'
         : 'Kan geen verbinding maken met de GameDay™ backend.',
@@ -152,6 +230,11 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
         details: error,
       },
     )
+
+    if (trackHealth) {
+      recordBackendFailure(networkError)
+    }
+    throw networkError
   } finally {
     window.clearTimeout(timerId)
   }

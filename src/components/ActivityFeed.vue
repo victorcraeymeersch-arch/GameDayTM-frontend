@@ -1,38 +1,13 @@
 <script setup lang="ts">
+import { getActivityBadgeStyle } from '@/config/gameModules'
 import type { ActivityItem } from '@/types/gameday'
 import { formatMonopolyCash, formatRelativeTime, formatSignedPoints } from '@/utils/formatters'
 
 defineProps<{
   items: ActivityItem[]
   loading?: boolean
+  errorMessage?: string | null
 }>()
-
-function badgeConfig(item: ActivityItem): { label: string; className: string } {
-  if (item.isSabotage || item.type === 'SABOTAGE') {
-    return { label: 'SABOTAGE', className: 'gd-badge-amber' }
-  }
-  if (item.type === 'POWERUP') {
-    return { label: 'POWERUP', className: 'gd-badge-lime' }
-  }
-  if (item.type === 'MONOPOLY') {
-    return { label: 'MONOPOLY', className: 'gd-badge-amber' }
-  }
-  if (item.type === 'ROUND') {
-    return { label: 'RONDE', className: 'gd-badge-emerald' }
-  }
-  if (item.type === 'MISSION') {
-    return { label: 'OPDRACHT', className: 'gd-badge-lime' }
-  }
-  return { label: 'PUNTEN', className: 'gd-badge-emerald' }
-}
-
-function rowToneClass(item: ActivityItem): string {
-  if (item.isSabotage || item.type === 'SABOTAGE') return 'tone-sabotage'
-  if (item.type === 'POWERUP') return 'tone-powerup'
-  if (item.type === 'MONOPOLY') return 'tone-monopoly'
-  if (item.type === 'ROUND') return 'tone-round'
-  return 'tone-default'
-}
 </script>
 
 <template>
@@ -44,9 +19,19 @@ function rowToneClass(item: ActivityItem): string {
       </div>
     </div>
 
-    <div v-if="loading && items.length === 0" class="empty-box">
-      <span class="gd-spinner" />
-      <span>Activity feed laden...</span>
+    <div v-if="loading && items.length === 0" class="skeleton-feed" aria-busy="true">
+      <div v-for="idx in 4" :key="idx" class="skeleton-feed-item">
+        <div class="skel-feed-top">
+          <div class="gd-skeleton skel-badge" />
+          <div class="gd-skeleton skel-time" />
+        </div>
+        <div class="gd-skeleton skel-msg" />
+      </div>
+    </div>
+
+    <div v-else-if="errorMessage && items.length === 0" class="empty-box empty-error">
+      <strong>Activity feed wacht op verbinding</strong>
+      <span>{{ errorMessage }}</span>
     </div>
 
     <div v-else-if="items.length === 0" class="empty-box">
@@ -58,12 +43,12 @@ function rowToneClass(item: ActivityItem): string {
         v-for="item in items"
         :key="item.id"
         class="feed-item"
-        :class="rowToneClass(item)"
+        :class="getActivityBadgeStyle(item).toneClass"
       >
         <div class="feed-item-top">
           <div class="feed-badges">
-            <span class="gd-badge" :class="badgeConfig(item).className">
-              {{ badgeConfig(item).label }}
+            <span class="gd-badge" :class="getActivityBadgeStyle(item).badgeClass">
+              {{ getActivityBadgeStyle(item).label }}
             </span>
             <span v-if="item.powerupName" class="powerup-name">
               {{ item.powerupName }}
@@ -119,15 +104,60 @@ function rowToneClass(item: ActivityItem): string {
   margin-top: 0.15rem;
 }
 
+.skeleton-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.skeleton-feed-item {
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-md);
+  background: rgba(11, 19, 16, 0.55);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.skel-feed-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.skel-badge {
+  width: 84px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+.skel-time {
+  width: 56px;
+  height: 14px;
+}
+
+.skel-msg {
+  width: 88%;
+  height: 16px;
+}
+
 .empty-box {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.65rem;
+  text-align: center;
+  gap: 0.45rem;
   padding: 2.2rem 1rem;
   color: var(--text-secondary);
   border: 1px dashed var(--border-subtle);
   border-radius: var(--radius-md);
+}
+
+.empty-error {
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fde68a;
 }
 
 .feed-list {

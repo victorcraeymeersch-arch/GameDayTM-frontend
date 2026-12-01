@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
+import {
+  BUILT_IN_MODULES,
+  ROUND_CATEGORIES,
+  ROUND_TEMPLATES,
+  type RoundTemplateConfig,
+} from '@/config/gameModules'
+import { getReadableApiError } from '@/services/apiClient'
 import { createHostRound, updateHostRound } from '@/services/hostApi'
 import type { BuiltInRoundType, Round, RoundCategory, RoundStatus } from '@/types/gameday'
 import { formatBuiltInType } from '@/utils/formatters'
@@ -17,43 +24,108 @@ const editingRoundId = ref<string | null>(null)
 const saving = ref(false)
 const quickUpdatingId = ref<string | null>(null)
 
+const builtInOptions = computed(() => Object.values(BUILT_IN_MODULES))
+const knownCategoryValues = new Set(ROUND_CATEGORIES.map((c) => c.value))
+const knownBuiltInValues = new Set(['NONE', ...Object.keys(BUILT_IN_MODULES)])
+
 const form = reactive<{
   title: string
-  category: RoundCategory
+  categorySelect: string
+  customCategory: string
   description: string
   status: RoundStatus
   externalUrl: string
-  builtInType: BuiltInRoundType
+  builtInSelect: string
+  customBuiltInType: string
   scenarioPrompt: string
 }>({
   title: '',
-  category: 'PARTY',
+  categorySelect: 'PARTY',
+  customCategory: '',
   description: '',
   status: 'UPCOMING',
   externalUrl: '',
-  builtInType: 'NONE',
+  builtInSelect: 'NONE',
+  customBuiltInType: '',
   scenarioPrompt: '',
+})
+
+const resolvedCategory = computed<RoundCategory>(() => {
+  if (form.categorySelect === 'CUSTOM') {
+    return (form.customCategory.trim() || 'OTHER').toUpperCase()
+  }
+  return form.categorySelect
+})
+
+const resolvedBuiltInType = computed<BuiltInRoundType>(() => {
+  if (form.builtInSelect === 'CUSTOM') {
+    return (form.customBuiltInType.trim() || 'CUSTOM_TWIST').toUpperCase().replace(/\s+/g, '_')
+  }
+  return form.builtInSelect
 })
 
 function resetForm() {
   editingRoundId.value = null
   form.title = ''
-  form.category = 'PARTY'
+  form.categorySelect = 'PARTY'
+  form.customCategory = ''
   form.description = ''
   form.status = 'UPCOMING'
   form.externalUrl = ''
-  form.builtInType = 'NONE'
+  form.builtInSelect = 'NONE'
+  form.customBuiltInType = ''
   form.scenarioPrompt = ''
+}
+
+function applyTemplate(tpl: RoundTemplateConfig) {
+  editingRoundId.value = null
+  form.title = tpl.title
+  if (knownCategoryValues.has(tpl.category)) {
+    form.categorySelect = tpl.category
+    form.customCategory = ''
+  } else {
+    form.categorySelect = 'CUSTOM'
+    form.customCategory = tpl.category
+  }
+
+  const builtIn = tpl.builtInType || 'NONE'
+  if (knownBuiltInValues.has(builtIn)) {
+    form.builtInSelect = builtIn
+    form.customBuiltInType = ''
+  } else {
+    form.builtInSelect = 'CUSTOM'
+    form.customBuiltInType = builtIn
+  }
+
+  form.description = tpl.description
+  form.scenarioPrompt = tpl.scenarioPrompt
+  form.status = 'ACTIVE'
 }
 
 function startEdit(round: Round) {
   editingRoundId.value = round.id
   form.title = round.title
-  form.category = round.category
+
+  if (knownCategoryValues.has(round.category)) {
+    form.categorySelect = round.category
+    form.customCategory = ''
+  } else {
+    form.categorySelect = 'CUSTOM'
+    form.customCategory = round.category
+  }
+
+  const builtIn = round.builtInType || 'NONE'
+  if (knownBuiltInValues.has(builtIn)) {
+    form.builtInSelect = builtIn
+    form.customBuiltInType = ''
+  } else {
+    form.builtInSelect = 'CUSTOM'
+    form.customBuiltInType = builtIn
+  }
+
   form.description = round.description ?? ''
   form.status = round.status
   form.externalUrl = round.externalUrl ?? ''
-  form.builtInType = (round.builtInType as BuiltInRoundType) || 'NONE'
   form.scenarioPrompt = round.scenarioPrompt ?? ''
 }
 
@@ -63,11 +135,11 @@ async function handleSubmit() {
   try {
     const payload = {
       title: form.title.trim(),
-      category: form.category,
+      category: resolvedCategory.value,
       description: form.description.trim(),
       status: form.status,
       externalUrl: form.externalUrl.trim() || null,
-      builtInType: form.builtInType || 'NONE',
+      builtInType: resolvedBuiltInType.value || 'NONE',
       scenarioPrompt: form.scenarioPrompt.trim() || null,
     }
 
@@ -80,7 +152,7 @@ async function handleSubmit() {
     }
     resetForm()
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Ronde opslaan mislukt.')
+    emit('error', getReadableApiError(err, 'Ronde opslaan mislukt.'))
   } finally {
     saving.value = false
   }
@@ -92,7 +164,7 @@ async function quickSetStatus(round: Round, status: RoundStatus) {
     await updateHostRound(round.id, { status })
     emit('updated', `Ronde "${round.title}" staat nu op ${status}.`)
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Rondestatus wijzigen mislukt.')
+    emit('error', getReadableApiError(err, 'Rondestatus wijzigen mislukt.'))
   } finally {
     quickUpdatingId.value = null
   }
@@ -111,9 +183,9 @@ function statusBadgeClass(status: RoundStatus): string {
     <section class="gd-card gd-card-pad">
       <div class="section-head">
         <div>
-          <h3>{{ editingRoundId ? 'Ronde Bewerken' : 'Nieuwe Ronde Aanmaken' }}</h3>
+          <h3>{{ editingRoundId ? 'Ronde Bewerken' : 'Nieuwe / Custom Ronde Aanmaken' }}</h3>
           <p class="panel-sub">
-            Configureer externe browsergames, boardgames of ingebouwde interacties zoals Death by AI.
+            Configureer externe browsergames, boardgames, Death by AI of verzin ter plekke een custom ronde-categorie/type.
           </p>
         </div>
 
@@ -124,6 +196,19 @@ function statusBadgeClass(status: RoundStatus): string {
           @click="resetForm"
         >
           Annuleer bewerken
+        </button>
+      </div>
+
+      <div class="template-row">
+        <span class="gd-label">Snelle start-templates:</span>
+        <button
+          v-for="tpl in ROUND_TEMPLATES"
+          :key="tpl.label"
+          type="button"
+          class="gd-btn gd-btn-sm"
+          @click="applyTemplate(tpl)"
+        >
+          {{ tpl.label }}
         </button>
       </div>
 
@@ -143,16 +228,24 @@ function statusBadgeClass(status: RoundStatus): string {
 
           <div class="gd-field">
             <label class="gd-label" for="round-category">Categorie</label>
-            <select id="round-category" v-model="form.category" class="gd-select">
-              <option value="PARTY">PARTY</option>
-              <option value="BOARDGAME">BOARDGAME (Monopoly Focus)</option>
-              <option value="AI_SURVIVAL">AI_SURVIVAL</option>
-              <option value="WIKIPEDIA">WIKIPEDIA</option>
-              <option value="TRIVIA">TRIVIA</option>
-              <option value="SPEEDRUN">SPEEDRUN</option>
-              <option value="OTHER">OTHER</option>
+            <select id="round-category" v-model="form.categorySelect" class="gd-select">
+              <option v-for="cat in ROUND_CATEGORIES" :key="cat.value" :value="cat.value">
+                {{ cat.label }}
+              </option>
+              <option value="CUSTOM">+ Custom Categorie...</option>
             </select>
           </div>
+        </div>
+
+        <div v-if="form.categorySelect === 'CUSTOM'" class="gd-field">
+          <label class="gd-label" for="round-custom-cat">Custom Categorie Naam</label>
+          <input
+            id="round-custom-cat"
+            v-model="form.customCategory"
+            type="text"
+            class="gd-input"
+            placeholder="Bijv. JACKBOX of FINALE_TWIST"
+          />
         </div>
 
         <div class="form-grid-3">
@@ -167,11 +260,12 @@ function statusBadgeClass(status: RoundStatus): string {
 
           <div class="gd-field">
             <label class="gd-label" for="round-builtin">Ingebouwd type</label>
-            <select id="round-builtin" v-model="form.builtInType" class="gd-select">
+            <select id="round-builtin" v-model="form.builtInSelect" class="gd-select">
               <option value="NONE">Geen (externe game / live)</option>
-              <option value="DEATH_BY_AI">DEATH_BY_AI</option>
-              <option value="WIKIPEDIA_RACE">WIKIPEDIA_RACE</option>
-              <option value="HOT_TAKE_VOTE">HOT_TAKE_VOTE</option>
+              <option v-for="mod in builtInOptions" :key="mod.type" :value="mod.type">
+                {{ mod.type }}
+              </option>
+              <option value="CUSTOM">+ Custom Ingebouwd Type...</option>
             </select>
           </div>
 
@@ -185,6 +279,17 @@ function statusBadgeClass(status: RoundStatus): string {
               placeholder="https://garticphone.com/..."
             />
           </div>
+        </div>
+
+        <div v-if="form.builtInSelect === 'CUSTOM'" class="gd-field">
+          <label class="gd-label" for="round-custom-builtin">Custom Ingebouwd Type (activeert automatisch inzendingen op /speler)</label>
+          <input
+            id="round-custom-builtin"
+            v-model="form.customBuiltInType"
+            type="text"
+            class="gd-input"
+            placeholder="Bijv. DRAWING_PITCH of RAP_BATTLE"
+          />
         </div>
 
         <div class="gd-field">
@@ -308,6 +413,14 @@ function statusBadgeClass(status: RoundStatus): string {
   font-size: 0.85rem;
   color: var(--text-secondary);
   margin-top: 0.2rem;
+}
+
+.template-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
 }
 
 .round-form {

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
 import HostEconomyTab from '@/components/host/HostEconomyTab.vue'
 import HostPlayersTab from '@/components/host/HostPlayersTab.vue'
 import HostRoundsTab from '@/components/host/HostRoundsTab.vue'
 import HostSubmissionsTab from '@/components/host/HostSubmissionsTab.vue'
-import { ApiError } from '@/services/apiClient'
+import { ApiError, getReadableApiError } from '@/services/apiClient'
 import { fetchHostPlayers, fetchHostRounds } from '@/services/hostApi'
 import type { HostPlayerRecord, Round } from '@/types/gameday'
 
@@ -45,8 +46,7 @@ async function loadHostData() {
     errorMessage.value = null
   } catch (err) {
     if (err instanceof ApiError && err.isSessionExpired) return
-    errorMessage.value =
-      err instanceof Error ? err.message : 'Kon host-gegevens niet laden.'
+    errorMessage.value = getReadableApiError(err, 'Kon host-gegevens niet laden.')
   } finally {
     loading.value = false
     refreshing.value = false
@@ -65,6 +65,12 @@ onMounted(() => {
 
 <template>
   <main class="container host-page">
+    <BackendStatusBanner
+      :retrying="refreshing"
+      :error-message="errorMessage"
+      @retry="loadHostData"
+    />
+
     <section class="gd-card gd-card-pad gd-card-amber host-header-card">
       <div class="host-title-block">
         <div class="host-badges">
@@ -75,7 +81,7 @@ onMounted(() => {
         </div>
         <h1>GameDay™ Regiekamer</h1>
         <p class="host-sub">
-          Beheer live punten, Monopoly cash, sabotages, rondes, inzendingen en geheime opdrachten.
+          Beheer live punten, Monopoly cash, snelle acties, custom powerups, custom rondes en geheime opdrachten.
         </p>
       </div>
 
@@ -96,13 +102,6 @@ onMounted(() => {
       </button>
     </div>
 
-    <div v-if="errorMessage" class="gd-alert gd-alert-danger" role="alert">
-      <span>{{ errorMessage }}</span>
-      <button type="button" class="gd-btn gd-btn-sm gd-btn-ghost" @click="errorMessage = null">
-        Sluiten
-      </button>
-    </div>
-
     <!-- Tab Navigatie -->
     <nav class="host-tabs" aria-label="Host secties">
       <button
@@ -111,7 +110,7 @@ onMounted(() => {
         :class="{ 'is-active': activeTab === 'economy' }"
         @click="activeTab = 'economy'"
       >
-        1. Punten, Monopoly & Powerups
+        1. Punten, Monopoly & Snelle Acties
       </button>
       <button
         type="button"
@@ -119,7 +118,7 @@ onMounted(() => {
         :class="{ 'is-active': activeTab === 'rounds' }"
         @click="activeTab = 'rounds'"
       >
-        2. Rondes Beheren
+        2. Rondes & Custom Rondes
       </button>
       <button
         type="button"

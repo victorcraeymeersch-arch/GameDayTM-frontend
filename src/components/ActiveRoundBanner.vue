@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import { getRoundCategoryConfig } from '@/config/gameModules'
 import type { Round } from '@/types/gameday'
 import { formatBuiltInType, isInteractiveBuiltIn } from '@/utils/formatters'
 
@@ -8,10 +9,12 @@ const props = defineProps<{
   round: Round | null
   upcomingRound?: Round | null
   showDashboardLink?: boolean
+  loading?: boolean
 }>()
 
 const hasBuiltIn = computed(() => isInteractiveBuiltIn(props.round?.builtInType))
-const isBoardgame = computed(() => props.round?.category === 'BOARDGAME')
+const categoryConfig = computed(() => getRoundCategoryConfig(props.round?.category))
+const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopoly))
 </script>
 
 <template>
@@ -19,17 +22,26 @@ const isBoardgame = computed(() => props.round?.category === 'BOARDGAME')
     class="gd-card gd-card-pad stage-banner"
     :class="round ? (isBoardgame ? 'gd-card-amber' : 'gd-card-glow') : ''"
   >
-    <template v-if="round">
+    <template v-if="loading && !round">
+      <div class="skeleton-banner">
+        <div class="skeleton-badges">
+          <div class="gd-skeleton skel-pill" />
+          <div class="gd-skeleton skel-pill" />
+        </div>
+        <div class="gd-skeleton skel-title" />
+        <div class="gd-skeleton skel-line" />
+        <div class="gd-skeleton skel-line short" />
+      </div>
+    </template>
+
+    <template v-else-if="round">
       <div class="banner-top">
         <div class="banner-badges">
           <span class="gd-badge gd-badge-emerald">
             <span class="live-dot" aria-hidden="true" />
             Actieve Ronde
           </span>
-          <span
-            class="gd-badge"
-            :class="isBoardgame ? 'gd-badge-amber' : 'gd-badge-lime'"
-          >
+          <span class="gd-badge" :class="categoryConfig.badgeClass">
             {{ round.category }}
           </span>
           <span v-if="hasBuiltIn" class="gd-badge gd-badge-muted">
@@ -99,6 +111,37 @@ const isBoardgame = computed(() => props.round?.category === 'BOARDGAME')
   background:
     radial-gradient(circle at 100% 0%, rgba(16, 185, 129, 0.16), transparent 52%),
     linear-gradient(160deg, #152820 0%, #101d18 100%);
+}
+
+.skeleton-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.skeleton-badges {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.skel-pill {
+  width: 110px;
+  height: 24px;
+  border-radius: 999px;
+}
+
+.skel-title {
+  width: min(440px, 80%);
+  height: 34px;
+}
+
+.skel-line {
+  width: min(620px, 95%);
+  height: 16px;
+}
+
+.skel-line.short {
+  width: min(360px, 65%);
 }
 
 .banner-top {

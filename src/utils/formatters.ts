@@ -1,3 +1,5 @@
+import { getBuiltInModuleConfig } from '@/config/gameModules'
+
 export function formatMonopolyCash(amount: number | undefined | null): string {
   const num = Number(amount ?? 0)
   const absFormatted = Math.abs(num).toLocaleString('nl-NL')
@@ -37,21 +39,10 @@ export function formatClockTime(isoString: string | undefined | null): string {
 }
 
 export function formatBuiltInType(builtInType: string | null | undefined): string {
-  switch (builtInType) {
-    case 'DEATH_BY_AI':
-      return 'Death by AI'
-    case 'WIKIPEDIA_RACE':
-      return 'Wikipedia Race'
-    case 'HOT_TAKE_VOTE':
-      return 'Hot Take Vote'
-    case 'NONE':
-    case null:
-    case undefined:
-    case '':
-      return 'Geen (extern / live)'
-    default:
-      return builtInType.replace(/_/g, ' ')
+  if (!builtInType || builtInType === 'NONE') {
+    return 'Geen (extern / live)'
   }
+  return getBuiltInModuleConfig(builtInType).badgeLabel
 }
 
 export function isInteractiveBuiltIn(builtInType: string | null | undefined): boolean {

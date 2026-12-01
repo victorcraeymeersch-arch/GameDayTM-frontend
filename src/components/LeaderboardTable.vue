@@ -7,6 +7,7 @@ defineProps<{
   highlightMonopoly?: boolean
   currentUserId?: string | null
   loading?: boolean
+  errorMessage?: string | null
 }>()
 
 function rankClass(rank: number): string {
@@ -30,7 +31,12 @@ function rankMedal(rank: number): string {
       <div>
         <h2 class="section-title">Live Leaderboard</h2>
         <p class="section-sub">
-          {{ players.length }} {{ players.length === 1 ? 'speler' : 'spelers' }} in het klassement
+          <template v-if="loading && players.length === 0">
+            Klassement wordt opgehaald...
+          </template>
+          <template v-else>
+            {{ players.length }} {{ players.length === 1 ? 'speler' : 'spelers' }} in het klassement
+          </template>
         </p>
       </div>
       <span v-if="highlightMonopoly" class="gd-badge gd-badge-amber">
@@ -38,9 +44,21 @@ function rankMedal(rank: number): string {
       </span>
     </div>
 
-    <div v-if="loading && players.length === 0" class="empty-box">
-      <span class="gd-spinner" />
-      <span>Klassement laden...</span>
+    <div v-if="loading && players.length === 0" class="skeleton-list" aria-busy="true">
+      <div v-for="idx in 4" :key="idx" class="skeleton-row">
+        <div class="gd-skeleton skel-rank" />
+        <div class="skel-player">
+          <div class="gd-skeleton skel-name" />
+          <div class="gd-skeleton skel-sub" />
+        </div>
+        <div class="gd-skeleton skel-cash" />
+        <div class="gd-skeleton skel-pts" />
+      </div>
+    </div>
+
+    <div v-else-if="errorMessage && players.length === 0" class="empty-box empty-error">
+      <strong>Scoreboard tijdelijk niet beschikbaar</strong>
+      <span>{{ errorMessage }}</span>
     </div>
 
     <div v-else-if="players.length === 0" class="empty-box">
@@ -143,15 +161,72 @@ function rankMedal(rank: number): string {
   margin-top: 0.15rem;
 }
 
+.skeleton-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.skeleton-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 92px 64px;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.82rem 0.9rem;
+  border-radius: var(--radius-md);
+  background: rgba(11, 19, 16, 0.55);
+  border: 1px solid var(--border-subtle);
+}
+
+.skel-rank {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+.skel-player {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.skel-name {
+  width: 55%;
+  height: 16px;
+}
+
+.skel-sub {
+  width: 32%;
+  height: 12px;
+}
+
+.skel-cash {
+  width: 84px;
+  height: 26px;
+}
+
+.skel-pts {
+  width: 52px;
+  height: 24px;
+  justify-self: end;
+}
+
 .empty-box {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.65rem;
+  text-align: center;
+  gap: 0.45rem;
   padding: 2.2rem 1rem;
   color: var(--text-secondary);
   border: 1px dashed var(--border-subtle);
   border-radius: var(--radius-md);
+}
+
+.empty-error {
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fde68a;
 }
 
 .board-list {

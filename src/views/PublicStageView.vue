@@ -2,8 +2,10 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import ActiveRoundBanner from '@/components/ActiveRoundBanner.vue'
 import ActivityFeed from '@/components/ActivityFeed.vue'
+import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
 import LeaderboardTable from '@/components/LeaderboardTable.vue'
-import { ApiError } from '@/services/apiClient'
+import { getRoundCategoryConfig } from '@/config/gameModules'
+import { getReadableApiError } from '@/services/apiClient'
 import { fetchPublicOverview } from '@/services/publicApi'
 import { useSession } from '@/services/session'
 import type { ActivityItem, LeaderboardPlayer, Round } from '@/types/gameday'
@@ -21,7 +23,6 @@ const activityFeed = ref<ActivityItem[]>([])
 const isLoadingInitial = ref(true)
 const isRefreshing = ref(false)
 const isPollingPaused = ref(false)
-const isBackendWaking = ref(false)
 const lastErrorDetail = ref<string | null>(null)
 const lastUpdatedAt = ref<string | null>(null)
 
@@ -32,8 +33,8 @@ const upcomingRound = computed(
   () => rounds.value.find((round) => round.status === 'UPCOMING') ?? null,
 )
 
-const highlightMonopoly = computed(
-  () => activeRound.value?.category === 'BOARDGAME',
+const highlightMonopoly = computed(() =>
+  Boolean(getRoundCategoryConfig(activeRound.value?.category).highlightMonopoly),
 )
 
 async function loadOverview(manual = false) {
@@ -48,17 +49,9 @@ async function loadOverview(manual = false) {
     leaderboard.value = data.leaderboard
     activityFeed.value = data.activityFeed
     lastUpdatedAt.value = new Date().toISOString()
-    isBackendWaking.value = false
     lastErrorDetail.value = null
   } catch (err) {
-    if (err instanceof ApiError && (err.isColdStart || err.isNetworkError || err.status >= 500)) {
-      isBackendWaking.value = true
-      lastErrorDetail.value = err.message
-    } else {
-      isBackendWaking.value = true
-      lastErrorDetail.value =
-        err instanceof Error ? err.message : 'Kon geen live data ophalen.'
-    }
+    lastErrorDetail.value = getReadableApiError(err, 'Kon geen live data ophalen.')
   } finally {
     inFlight = false
     isLoadingInitial.value = false
@@ -101,32 +94,14 @@ onUnmounted(() => {
 
 <template>
   <main class="container stage-page">
-    <!-- Cold-start / backend unreachable banner -->
-    <div v-if="isBackendWaking" class="gd-alert gd-alert-amber coldstart-banner" role="status">
-      <div class="coldstart-copy">
-        <span class="gd-spinner" aria-hidden="true" />
-        <div>
-          <strong>Backend wordt wakker gemaakt op Render...</strong>
-          <p class="coldstart-sub">
-            {{
-              lastErrorDetail ||
-              'Dit duurt meestal 10–30 seconden bij de eerste aanvraag. Je laatst bekende standen blijven staan.'
-            }}
-          </p>
-        </div>
-      </div>
+    <!-- Centrale Backend Cold-Start / Error Banner -->
+    <BackendStatusBanner
+      :retrying="isRefreshing"
+      :error-message="lastErrorDetail"
+      @retry="loadOverview(true)"
+    />
 
-      <button
-        type="button"
-        class="gd-btn gd-btn-sm gd-btn-amber"
-        :disabled="isRefreshing"
-        @click="loadOverview(true)"
-      >
-        {{ isRefreshing ? 'Verbinden...' : 'Opnieuw proberen' }}
-      </button>
-    </div>
-
-    <!-- Live Polling Toolbar -->
+    <!-- Live Polling Statusbalk (altijd zichtbaar) -->
     <div class="stage-controls">
       <div class="live-status">
         <span
@@ -160,25 +135,28 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- Actieve Ronde Banner -->
+    <!-- Actieve Ronde Banner (altijd zichtbaar, met skeleton tijdens initial load) -->
     <ActiveRoundBanner
       :round="activeRound"
       :upcoming-round="upcomingRound"
       :show-dashboard-link="true"
+      :loading="isLoadingInitial"
     />
 
-    <!-- Hoofdgrid: Leaderboard + Activity Feed -->
+    <!-- Hoofdgrid: Leaderboard + Activity Feed (altijd zichtbaar) -->
     <div class="stage-grid">
       <LeaderboardTable
         :players="leaderboard"
         :highlight-monopoly="highlightMonopoly"
         :current-user-id="user?.id ?? null"
         :loading="isLoadingInitial"
+        :error-message="lastErrorDetail"
       />
 
       <ActivityFeed
         :items="activityFeed"
         :loading="isLoadingInitial"
+        :error-message="lastErrorDetail"
       />
     </div>
   </main>
@@ -191,23 +169,6 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
-}
-
-.coldstart-banner {
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.coldstart-copy {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-}
-
-.coldstart-sub {
-  font-size: 0.84rem;
-  opacity: 0.9;
-  margin-top: 0.15rem;
 }
 
 .stage-controls {

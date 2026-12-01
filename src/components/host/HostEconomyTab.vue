@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
+  POWERUP_PRESETS,
+  QUICK_MONOPOLY_DELTAS,
+  QUICK_POINTS_DELTAS,
+  type PowerupPresetConfig,
+} from '@/config/gameModules'
+import { getReadableApiError } from '@/services/apiClient'
+import {
   adjustMonopolyCash,
   adjustPlayerPoints,
   sendPowerupOrSabotage,
@@ -47,7 +54,7 @@ const customMonopolyDelta = ref<number>(100)
 const monopolyReason = ref('')
 const busyMonopoly = ref(false)
 
-// Powerup / Sabotage state
+// Custom Powerup / Sabotage state
 const isSabotage = ref(false)
 const powerupName = ref('')
 const powerupDescription = ref('')
@@ -55,46 +62,37 @@ const powerupPointsDelta = ref<number>(0)
 const powerupMonopolyDelta = ref<number>(0)
 const busyPowerup = ref(false)
 
-const QUICK_POINTS = [5, 10, 25, -5, -10]
-const QUICK_MONOPOLY = [100, 200, 500, -200]
+// Generieke Snelle Actie (Vrije Twist voor 1 speler of alle spelers)
+const quickActionTarget = ref<'SELECTED' | 'ALL'>('SELECTED')
+const quickActionTitle = ref('')
+const quickActionPoints = ref<number>(0)
+const quickActionMonopoly = ref<number>(0)
+const quickActionIsSabotage = ref(false)
+const quickActionAttachBadge = ref(false)
+const busyQuickAction = ref(false)
 
-const POWERUP_PRESETS = [
-  {
-    name: 'Dubbele Belasting',
-    isSabotage: true,
-    description: 'Betaal dubbele huur of belasting bij de volgende beurt.',
-    pointsDelta: 0,
-    monopolyDelta: -200,
-  },
-  {
-    name: 'Reverse Turn',
-    isSabotage: true,
-    description: 'De speelvolgorde draait direct om.',
-    pointsDelta: 0,
-    monopolyDelta: 0,
-  },
-  {
-    name: 'Shield',
-    isSabotage: false,
-    description: 'Blokkeert de eerstvolgende sabotage of straf.',
-    pointsDelta: 0,
-    monopolyDelta: 0,
-  },
-  {
-    name: 'Blindfold 30s',
-    isSabotage: true,
-    description: 'Moet 30 seconden geblinddoekt of zonder scherm spelen.',
-    pointsDelta: 0,
-    monopolyDelta: 0,
-  },
-]
-
-function applyPreset(preset: (typeof POWERUP_PRESETS)[number]) {
+function applyPreset(preset: PowerupPresetConfig) {
   powerupName.value = preset.name
   isSabotage.value = preset.isSabotage
   powerupDescription.value = preset.description
   powerupPointsDelta.value = preset.pointsDelta
   powerupMonopolyDelta.value = preset.monopolyDelta
+}
+
+function applyQuickTwistTemplate(template: {
+  title: string
+  points: number
+  monopoly: number
+  target: 'SELECTED' | 'ALL'
+  isSabotage: boolean
+  attachBadge: boolean
+}) {
+  quickActionTitle.value = template.title
+  quickActionPoints.value = template.points
+  quickActionMonopoly.value = template.monopoly
+  quickActionTarget.value = template.target
+  quickActionIsSabotage.value = template.isSabotage
+  quickActionAttachBadge.value = template.attachBadge
 }
 
 async function handlePoints(delta: number) {
@@ -116,7 +114,7 @@ async function handlePoints(delta: number) {
       `${selectedPlayer.value.displayName}: ${delta > 0 ? '+' : ''}${delta} punten (${reason})`,
     )
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Punten aanpassen mislukt.')
+    emit('error', getReadableApiError(err, 'Punten aanpassen mislukt.'))
   } finally {
     busyPoints.value = false
   }
@@ -141,7 +139,7 @@ async function handleMonopoly(delta: number) {
       `${selectedPlayer.value.displayName}: ${delta > 0 ? '+' : ''}${formatMonopolyCash(delta)} Monopoly cash`,
     )
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Monopoly cash aanpassen mislukt.')
+    emit('error', getReadableApiError(err, 'Monopoly cash aanpassen mislukt.'))
   } finally {
     busyMonopoly.value = false
   }
@@ -169,9 +167,76 @@ async function handleSendPowerup() {
 
     emit('updated', `${kind} "${sentName}" verstuurd naar ${selectedPlayer.value.displayName}!`)
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Powerup/sabotage versturen mislukt.')
+    emit('error', getReadableApiError(err, 'Powerup/sabotage versturen mislukt.'))
   } finally {
     busyPowerup.value = false
+  }
+}
+
+async function handleRunQuickAction() {
+  const title = quickActionTitle.value.trim()
+  const pts = Number(quickActionPoints.value) || 0
+  const cash = Number(quickActionMonopoly.value) || 0
+
+  if (!title || busyQuickAction.value) return
+  if (pts === 0 && cash === 0 && !quickActionAttachBadge.value) {
+    emit('error', 'Geef minstens een punten-delta, Monopoly-delta of badge mee voor deze snelle actie.')
+    return
+  }
+
+  const targets =
+    quickActionTarget.value === 'ALL'
+      ? selectablePlayers.value
+      : selectedPlayer.value
+        ? [selectedPlayer.value]
+        : []
+
+  if (targets.length === 0) {
+    emit('error', 'Geen doelspeler(s) beschikbaar.')
+    return
+  }
+
+  busyQuickAction.value = true
+  try {
+    await Promise.all(
+      targets.map(async (player) => {
+        if (quickActionAttachBadge.value) {
+          await sendPowerupOrSabotage({
+            userId: player.id,
+            name: title,
+            description: title,
+            isSabotage: quickActionIsSabotage.value,
+            pointsDelta: pts,
+            monopolyDelta: cash,
+          })
+          return
+        }
+
+        const tasks: Promise<unknown>[] = []
+        if (pts !== 0) {
+          tasks.push(adjustPlayerPoints({ userId: player.id, delta: pts, reason: title }))
+        }
+        if (cash !== 0) {
+          tasks.push(adjustMonopolyCash({ userId: player.id, delta: cash, reason: title }))
+        }
+        await Promise.all(tasks)
+      }),
+    )
+
+    const targetLabel =
+      quickActionTarget.value === 'ALL'
+        ? `alle ${targets.length} spelers`
+        : targets[0]?.displayName || 'speler'
+
+    quickActionTitle.value = ''
+    quickActionPoints.value = 0
+    quickActionMonopoly.value = 0
+
+    emit('updated', `Snelle actie "${title}" uitgevoerd voor ${targetLabel}!`)
+  } catch (err) {
+    emit('error', getReadableApiError(err, 'Snelle actie uitvoeren mislukt.'))
+  } finally {
+    busyQuickAction.value = false
   }
 }
 </script>
@@ -221,7 +286,7 @@ async function handleSendPowerup() {
 
         <div class="quick-row">
           <button
-            v-for="delta in QUICK_POINTS"
+            v-for="delta in QUICK_POINTS_DELTAS"
             :key="delta"
             type="button"
             class="gd-btn mono"
@@ -276,7 +341,7 @@ async function handleSendPowerup() {
 
         <div class="quick-row">
           <button
-            v-for="delta in QUICK_MONOPOLY"
+            v-for="delta in QUICK_MONOPOLY_DELTAS"
             :key="delta"
             type="button"
             class="gd-btn mono"
@@ -322,16 +387,164 @@ async function handleSendPowerup() {
       </section>
     </div>
 
-    <!-- Powerup / Sabotage -->
+    <!-- Generieke Snelle Actie / Vrije Twist -->
+    <section class="gd-card gd-card-pad gd-card-glow">
+      <div class="action-head">
+        <div>
+          <h3>Snelle Actie (Ter Plekke Twist Verzinnen)</h3>
+          <p class="panel-sub">
+            Voer direct een custom weekend-twist uit voor één speler of alle spelers tegelijk zonder code te deployen.
+          </p>
+        </div>
+
+        <div class="target-switch">
+          <button
+            type="button"
+            class="gd-btn gd-btn-sm"
+            :class="quickActionTarget === 'SELECTED' ? 'gd-btn-primary' : ''"
+            @click="quickActionTarget = 'SELECTED'"
+          >
+            Alleen {{ selectedPlayer?.displayName || 'Geselecteerde' }}
+          </button>
+          <button
+            type="button"
+            class="gd-btn gd-btn-sm"
+            :class="quickActionTarget === 'ALL' ? 'gd-btn-lime' : ''"
+            @click="quickActionTarget = 'ALL'"
+          >
+            Alle Spelers ({{ selectablePlayers.length }})
+          </button>
+        </div>
+      </div>
+
+      <div class="preset-row">
+        <span class="gd-label">Snelle ideeën:</span>
+        <button
+          type="button"
+          class="gd-btn gd-btn-sm gd-btn-amber"
+          @click="
+            applyQuickTwistTemplate({
+              title: 'Iedereen langs Start (+€200)',
+              points: 0,
+              monopoly: 200,
+              target: 'ALL',
+              isSabotage: false,
+              attachBadge: false,
+            })
+          "
+        >
+          Iedereen +€200
+        </button>
+        <button
+          type="button"
+          class="gd-btn gd-btn-sm gd-btn-lime"
+          @click="
+            applyQuickTwistTemplate({
+              title: 'Overlevingsbonus Ronde',
+              points: 10,
+              monopoly: 100,
+              target: 'ALL',
+              isSabotage: false,
+              attachBadge: false,
+            })
+          "
+        >
+          Alle Spelers +10 ptn & +€100
+        </button>
+        <button
+          type="button"
+          class="gd-btn gd-btn-sm gd-btn-danger"
+          @click="
+            applyQuickTwistTemplate({
+              title: 'Chaos Belasting',
+              points: -5,
+              monopoly: -150,
+              target: 'SELECTED',
+              isSabotage: true,
+              attachBadge: true,
+            })
+          "
+        >
+          Chaos Belasting Twist
+        </button>
+      </div>
+
+      <form class="powerup-form" @submit.prevent="handleRunQuickAction">
+        <div class="powerup-grid">
+          <div class="gd-field">
+            <label class="gd-label" for="qa-title">Actienaam / Feed-reden *</label>
+            <input
+              id="qa-title"
+              v-model="quickActionTitle"
+              type="text"
+              class="gd-input"
+              placeholder='Bijv. "Plot Twist: Banaan op het spoor"'
+              required
+            />
+          </div>
+
+          <div class="gd-field">
+            <label class="gd-label" for="qa-pts">Punten delta</label>
+            <input
+              id="qa-pts"
+              v-model.number="quickActionPoints"
+              type="number"
+              class="gd-input mono"
+            />
+          </div>
+
+          <div class="gd-field">
+            <label class="gd-label" for="qa-cash">Monopoly delta (€)</label>
+            <input
+              id="qa-cash"
+              v-model.number="quickActionMonopoly"
+              type="number"
+              step="50"
+              class="gd-input mono"
+            />
+          </div>
+        </div>
+
+        <div class="qa-options">
+          <label class="inline-check">
+            <input v-model="quickActionAttachBadge" type="checkbox" />
+            <span>Ook tonen als Powerup/Sabotage badge</span>
+          </label>
+
+          <label v-if="quickActionAttachBadge" class="inline-check">
+            <input v-model="quickActionIsSabotage" type="checkbox" />
+            <span>Markeer als Sabotage (amber highlight)</span>
+          </label>
+        </div>
+
+        <div class="form-footer">
+          <button
+            type="submit"
+            class="gd-btn gd-btn-primary"
+            :disabled="selectablePlayers.length === 0 || !quickActionTitle.trim() || busyQuickAction"
+          >
+            {{
+              busyQuickAction
+                ? 'Uitvoeren...'
+                : quickActionTarget === 'ALL'
+                  ? `Voer uit voor alle ${selectablePlayers.length} spelers`
+                  : `Voer uit voor ${selectedPlayer?.displayName ?? 'speler'}`
+            }}
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Custom Powerup / Sabotage -->
     <section
       class="gd-card gd-card-pad"
-      :class="isSabotage ? 'gd-card-amber' : 'gd-card-glow'"
+      :class="isSabotage ? 'gd-card-amber' : ''"
     >
       <div class="action-head">
         <div>
-          <h3>Powerup / Sabotage Versturen</h3>
+          <h3>Custom Powerup / Sabotage Versturen</h3>
           <p class="panel-sub">
-            Verschijnt direct als opvallende badge in het leaderboard & de Live Activity Feed.
+            Kies een preset of typ ter plekke je eigen custom powerup/sabotage.
           </p>
         </div>
 
@@ -366,7 +579,7 @@ async function handleSendPowerup() {
               v-model="powerupName"
               type="text"
               class="gd-input"
-              placeholder='Bijv. "Dubbele Belasting" of "Shield"'
+              placeholder='Bijv. "Dubbele Belasting" of "Custom Twist"'
               required
             />
           </div>
@@ -527,6 +740,12 @@ async function handleSendPowerup() {
   flex-wrap: wrap;
 }
 
+.target-switch {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
 .quick-row {
   display: flex;
   flex-wrap: wrap;
@@ -601,6 +820,27 @@ async function handleSendPowerup() {
   .powerup-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.qa-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.inline-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent-primary);
 }
 
 .form-footer {

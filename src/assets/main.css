@@ -388,3 +388,32 @@ p {
     transform: rotate(360deg);
   }
 }
+
+/* Skeleton loading placeholders */
+.gd-skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: rgba(31, 56, 46, 0.45);
+}
+
+.gd-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(236, 253, 245, 0.08) 50%,
+    transparent 100%
+  );
+  animation: gd-shimmer 1.4s infinite;
+}
+
+@keyframes gd-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
