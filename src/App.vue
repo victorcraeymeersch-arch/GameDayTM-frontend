@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted } from 'vue'
-import { RouterView } from 'vue-router'
+import { RouterView, useRoute } from 'vue-router'
 import AppHeader from '@/components/AppHeader.vue'
 import { fetchCurrentAuthUser } from '@/services/authApi'
 import { startSessionMonitor, stopSessionMonitor, verifySessionOrExpire } from '@/services/session'
+
+const route = useRoute()
 
 onMounted(() => {
   startSessionMonitor()
@@ -21,7 +23,7 @@ onUnmounted(() => {
 
 <template>
   <div class="app-shell">
-    <AppHeader />
+    <AppHeader v-if="!route.meta.hideHeader" />
     <RouterView />
   </div>
 </template>

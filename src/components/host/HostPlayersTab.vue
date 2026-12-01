@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { getReadableApiError } from '@/services/apiClient'
 import {
   createHostPlayer,
+  deleteHostPlayer,
   resetPlayerPassword,
   updatePlayerSecretMission,
 } from '@/services/hostApi'
 import type { HostPlayerRecord, SecretMissionStatus } from '@/types/gameday'
-import { formatMissionStatus, formatMonopolyCash } from '@/utils/formatters'
+import { formatMissionStatus } from '@/utils/formatters'
 
 const props = defineProps<{
   players: HostPlayerRecord[]
@@ -17,6 +19,9 @@ const emit = defineEmits<{
   error: [message: string]
 }>()
 
+// Zoek/filter
+const searchQuery = ref('')
+
 // Nieuw account
 const newPlayer = reactive({
   username: '',
@@ -24,9 +29,12 @@ const newPlayer = reactive({
   password: '',
   secretMission: '',
   points: 0,
-  monopolyCash: 1500,
 })
 const creating = ref(false)
+
+// Houd laatst ingesteld wachtwoord in geheugen voor 1-klik kopiëren tijdens host-sessie
+const sessionKnownPasswords = reactive<Record<string, string>>({})
+const copiedId = ref<string | null>(null)
 
 interface MissionDraft {
   secretMission: string
@@ -38,6 +46,19 @@ interface MissionDraft {
 const drafts = reactive<Record<string, MissionDraft>>({})
 const savingMissionId = ref<string | null>(null)
 const resettingPasswordId = ref<string | null>(null)
+const confirmDeleteId = ref<string | null>(null)
+const deletingId = ref<string | null>(null)
+
+const filteredPlayers = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return props.players
+  return props.players.filter(
+    (p) =>
+      p.username.toLowerCase().includes(q) ||
+      p.displayName.toLowerCase().includes(q) ||
+      (p.secretMission && p.secretMission.toLowerCase().includes(q)),
+  )
+})
 
 function getDraft(player: HostPlayerRecord): MissionDraft {
   const existing = drafts[player.id]
@@ -77,24 +98,25 @@ async function handleCreatePlayer() {
   if (!newPlayer.username.trim() || !newPlayer.password || creating.value) return
   creating.value = true
   try {
-    await createHostPlayer({
+    const created = await createHostPlayer({
       username: newPlayer.username.trim(),
       displayName: newPlayer.displayName.trim() || newPlayer.username.trim(),
       password: newPlayer.password,
       secretMission: newPlayer.secretMission.trim(),
       points: Number(newPlayer.points) || 0,
-      monopolyCash: Number(newPlayer.monopolyCash) || 0,
     })
+    if (created?.id) {
+      sessionKnownPasswords[created.id] = newPlayer.password
+    }
     const createdName = newPlayer.displayName.trim() || newPlayer.username.trim()
     newPlayer.username = ''
     newPlayer.displayName = ''
     newPlayer.password = ''
     newPlayer.secretMission = ''
     newPlayer.points = 0
-    newPlayer.monopolyCash = 1500
     emit('updated', `Spelersaccount "${createdName}" aangemaakt!`)
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Account aanmaken mislukt.')
+    emit('error', getReadableApiError(err, 'Account aanmaken mislukt.'))
   } finally {
     creating.value = false
   }
@@ -122,7 +144,7 @@ async function handleSaveMission(
       `Geheime opdracht van ${player.displayName || player.username} bijgewerkt (${formatMissionStatus(draft.secretMissionStatus)}).`,
     )
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Geheime opdracht opslaan mislukt.')
+    emit('error', getReadableApiError(err, 'Geheime opdracht opslaan mislukt.'))
   } finally {
     savingMissionId.value = null
   }
@@ -130,19 +152,54 @@ async function handleSaveMission(
 
 async function handleResetPassword(player: HostPlayerRecord) {
   const draft = getDraft(player)
-  if (!draft.newPassword.trim()) return
+  const passwordToSet = draft.newPassword.trim()
+  if (!passwordToSet) return
   resettingPasswordId.value = player.id
   try {
     await resetPlayerPassword({
       userId: player.id,
-      password: draft.newPassword,
+      password: passwordToSet,
     })
+    sessionKnownPasswords[player.id] = passwordToSet
     draft.newPassword = ''
-    emit('updated', `Wachtwoord gereset voor ${player.displayName || player.username}.`)
+    emit('updated', `Wachtwoord gewijzigd voor ${player.displayName || player.username}.`)
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Wachtwoord resetten mislukt.')
+    emit('error', getReadableApiError(err, 'Wachtwoord wijzigen mislukt.'))
   } finally {
     resettingPasswordId.value = null
+  }
+}
+
+async function handleDeletePlayer(player: HostPlayerRecord) {
+  if (player.role === 'HOST' || deletingId.value) return
+  deletingId.value = player.id
+  try {
+    await deleteHostPlayer(player.id)
+    confirmDeleteId.value = null
+    emit('updated', `Speler "${player.displayName || player.username}" verwijderd.`)
+  } catch (err) {
+    emit('error', getReadableApiError(err, 'Speler verwijderen mislukt.'))
+  } finally {
+    deletingId.value = null
+  }
+}
+
+async function copyCredentials(player: HostPlayerRecord) {
+  const draft = getDraft(player)
+  const knownPw = draft.newPassword.trim() || sessionKnownPasswords[player.id]
+  const loginUrl = typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login'
+  const text = knownPw
+    ? `GameDay™ Login (${loginUrl})\nGebruikersnaam: ${player.username}\nWachtwoord: ${knownPw}`
+    : `GameDay™ Login (${loginUrl})\nGebruikersnaam: ${player.username}`
+
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedId.value = player.id
+    window.setTimeout(() => {
+      if (copiedId.value === player.id) copiedId.value = null
+    }, 2200)
+  } catch {
+    emit('error', 'Kon niet kopiëren naar klembord.')
   }
 }
 
@@ -216,27 +273,14 @@ function missionBadgeClass(status: SecretMissionStatus): string {
             />
           </div>
 
-          <div class="start-stats-grid">
-            <div class="gd-field">
-              <label class="gd-label" for="new-points">Startpunten</label>
-              <input
-                id="new-points"
-                v-model.number="newPlayer.points"
-                type="number"
-                class="gd-input mono"
-              />
-            </div>
-
-            <div class="gd-field">
-              <label class="gd-label" for="new-cash">Start Cash (€)</label>
-              <input
-                id="new-cash"
-                v-model.number="newPlayer.monopolyCash"
-                type="number"
-                step="50"
-                class="gd-input mono"
-              />
-            </div>
+          <div class="gd-field">
+            <label class="gd-label" for="new-points">Startpunten</label>
+            <input
+              id="new-points"
+              v-model.number="newPlayer.points"
+              type="number"
+              class="gd-input mono"
+            />
           </div>
         </div>
 
@@ -252,10 +296,24 @@ function missionBadgeClass(status: SecretMissionStatus): string {
       </form>
     </section>
 
+    <!-- Zoek & Filter balk -->
+    <section class="gd-card gd-card-pad filter-bar">
+      <div class="filter-head">
+        <h3>Spelers Beheren ({{ filteredPlayers.length }} / {{ players.length }})</h3>
+        <input
+          v-model="searchQuery"
+          type="search"
+          class="gd-input search-input"
+          placeholder="Zoek op naam, @username of geheime opdracht..."
+          aria-label="Zoek speler"
+        />
+      </div>
+    </section>
+
     <!-- Bestaande spelers -->
     <section class="players-grid">
       <article
-        v-for="player in players"
+        v-for="player in filteredPlayers"
         :key="player.id"
         class="gd-card gd-card-pad player-card"
       >
@@ -263,7 +321,7 @@ function missionBadgeClass(status: SecretMissionStatus): string {
           <div>
             <h4>{{ player.displayName || player.username }}</h4>
             <span class="player-sub mono">
-              @{{ player.username }} • {{ player.points }} ptn • {{ formatMonopolyCash(player.monopolyCash) }}
+              @{{ player.username }} • {{ player.points }} ptn
             </span>
           </div>
           <div class="head-badges">
@@ -342,6 +400,7 @@ function missionBadgeClass(status: SecretMissionStatus): string {
           </button>
         </div>
 
+        <!-- Wachtwoord wijzigen & Kopieer inloggegevens -->
         <div class="password-reset-row">
           <input
             v-model="getDraft(player).newPassword"
@@ -356,8 +415,46 @@ function missionBadgeClass(status: SecretMissionStatus): string {
             :disabled="!getDraft(player).newPassword.trim() || resettingPasswordId === player.id"
             @click="handleResetPassword(player)"
           >
-            {{ resettingPasswordId === player.id ? 'Resetten...' : 'Reset Wachtwoord' }}
+            {{ resettingPasswordId === player.id ? 'Opslaan...' : 'Wijzig Wachtwoord' }}
           </button>
+        </div>
+
+        <div class="account-footer-actions">
+          <button
+            type="button"
+            class="gd-btn gd-btn-sm"
+            @click="copyCredentials(player)"
+          >
+            {{ copiedId === player.id ? 'Gekopieerd!' : 'Kopieer Login' }}
+          </button>
+
+          <template v-if="player.role !== 'HOST'">
+            <div v-if="confirmDeleteId === player.id" class="confirm-delete-group">
+              <button
+                type="button"
+                class="gd-btn gd-btn-sm gd-btn-danger"
+                :disabled="deletingId === player.id"
+                @click="handleDeletePlayer(player)"
+              >
+                {{ deletingId === player.id ? 'Verwijderen...' : 'Bevestig Verwijderen' }}
+              </button>
+              <button
+                type="button"
+                class="gd-btn gd-btn-sm"
+                @click="confirmDeleteId = null"
+              >
+                Annuleer
+              </button>
+            </div>
+            <button
+              v-else
+              type="button"
+              class="gd-btn gd-btn-sm gd-btn-danger"
+              @click="confirmDeleteId = player.id"
+            >
+              Verwijder Vriend
+            </button>
+          </template>
         </div>
       </article>
     </section>
@@ -397,12 +494,6 @@ function missionBadgeClass(status: SecretMissionStatus): string {
   grid-column: span 2;
 }
 
-.start-stats-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.65rem;
-}
-
 @media (max-width: 820px) {
   .form-grid-3 {
     grid-template-columns: 1fr;
@@ -416,6 +507,22 @@ function missionBadgeClass(status: SecretMissionStatus): string {
 .form-footer {
   display: flex;
   justify-content: flex-end;
+}
+
+.filter-bar {
+  padding: 1rem 1.25rem;
+}
+
+.filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.search-input {
+  max-width: 340px;
 }
 
 .players-grid {
@@ -438,7 +545,7 @@ function missionBadgeClass(status: SecretMissionStatus): string {
 }
 
 .player-sub {
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   color: var(--text-secondary);
 }
 
@@ -466,5 +573,19 @@ function missionBadgeClass(status: SecretMissionStatus): string {
   gap: 0.5rem;
   padding-top: 0.75rem;
   border-top: 1px solid var(--border-subtle);
+}
+
+.account-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.confirm-delete-group {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
 }
 </style>

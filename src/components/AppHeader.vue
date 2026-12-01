@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { RouterLink, useRouter } from 'vue-router'
 import { useSession } from '@/services/session'
+import { useSoundEffects } from '@/utils/soundFx'
 
 const router = useRouter()
 const {
@@ -12,6 +13,8 @@ const {
   logout,
   clearExpiredNotice,
 } = useSession()
+
+const { isMuted, toggleMute } = useSoundEffects()
 
 function handleLogout() {
   logout()
@@ -31,9 +34,20 @@ function handleLogout() {
         </RouterLink>
 
         <nav class="gd-nav" aria-label="Hoofdnavigatie">
-          <RouterLink to="/" class="gd-nav-link" active-class="is-active" exact-active-class="is-active">
+          <RouterLink
+            to="/"
+            class="gd-nav-link"
+            active-class="is-active"
+            exact-active-class="is-active"
+          >
             <span class="live-dot" aria-hidden="true" />
-            Live Stage
+            Leaderboard
+          </RouterLink>
+          <RouterLink to="/public/game" class="gd-nav-link" active-class="is-active">
+            Game View
+          </RouterLink>
+          <RouterLink to="/stream" class="gd-nav-link" active-class="is-active">
+            Stream
           </RouterLink>
           <RouterLink to="/speler" class="gd-nav-link" active-class="is-active">
             Spelersdashboard
@@ -44,12 +58,21 @@ function handleLogout() {
             class="gd-nav-link gd-nav-host"
             active-class="is-active"
           >
-            Host God Mode
+            Host Panel
           </RouterLink>
         </nav>
       </div>
 
       <div class="gd-header-actions">
+        <button
+          type="button"
+          class="gd-btn gd-btn-sm gd-btn-ghost"
+          :title="isMuted ? 'Geluidseffecten aanzetten' : 'Geluidseffecten dempen'"
+          @click="toggleMute"
+        >
+          {{ isMuted ? 'Geluid: Uit' : 'Geluid: Aan' }}
+        </button>
+
         <template v-if="isAuthenticated && user">
           <div class="gd-session-meta">
             <div class="gd-user-pill">
@@ -66,7 +89,7 @@ function handleLogout() {
             </span>
           </div>
 
-          <button type="button" class="gd-btn gd-btn-sm gd-btn-ghost" @click="handleLogout">
+          <button type="button" class="gd-btn gd-btn-sm" @click="handleLogout">
             Uitloggen
           </button>
         </template>
@@ -102,7 +125,7 @@ function handleLogout() {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: rgba(11, 19, 16, 0.88);
+  background: rgba(255, 255, 255, 0.9);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -111,24 +134,24 @@ function handleLogout() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  min-height: 68px;
-  padding-top: 0.55rem;
-  padding-bottom: 0.55rem;
+  gap: 0.9rem;
+  min-height: 66px;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
   flex-wrap: wrap;
 }
 
 .gd-brand-group {
   display: flex;
   align-items: center;
-  gap: 1.4rem;
+  gap: 1.25rem;
   flex-wrap: wrap;
 }
 
 .gd-brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.6rem;
 }
 
 .gd-logo-mark {
@@ -137,13 +160,13 @@ function handleLogout() {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: linear-gradient(135deg, var(--accent-primary), var(--accent-lime));
-  color: #06140e;
+  background: linear-gradient(135deg, #059669, #65a30d);
+  color: #ffffff;
   font-family: var(--font-display);
   font-weight: 800;
   font-size: 0.95rem;
   letter-spacing: -0.04em;
-  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
+  box-shadow: 0 4px 12px rgba(5, 150, 105, 0.25);
 }
 
 .gd-brand-text {
@@ -163,17 +186,17 @@ function handleLogout() {
 .gd-nav {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.3rem;
   flex-wrap: wrap;
 }
 
 .gd-nav-link {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.45rem 0.82rem;
+  gap: 0.4rem;
+  padding: 0.42rem 0.78rem;
   border-radius: 9px;
-  font-size: 0.88rem;
+  font-size: 0.87rem;
   font-weight: 600;
   color: var(--text-secondary);
   border: 1px solid transparent;
@@ -182,48 +205,50 @@ function handleLogout() {
 
 .gd-nav-link:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-elevated);
 }
 
 .gd-nav-link.is-active {
-  color: var(--text-primary);
-  background: var(--bg-card);
-  border-color: var(--border-strong);
+  color: #065f46;
+  background: #dcfce7;
+  border-color: var(--border-mint);
 }
 
 .gd-nav-host.is-active {
-  border-color: rgba(245, 158, 11, 0.55);
-  color: #fde68a;
+  background: #fef3c7;
+  border-color: #fcd34d;
+  color: #92400e;
 }
 
 .gd-header-actions {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.65rem;
   margin-left: auto;
+  flex-wrap: wrap;
 }
 
 .gd-session-meta {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 0.15rem;
+  gap: 0.12rem;
 }
 
 .gd-user-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.4rem;
 }
 
 .gd-user-name {
-  font-weight: 600;
-  font-size: 0.88rem;
+  font-weight: 700;
+  font-size: 0.86rem;
   color: var(--text-primary);
 }
 
 .gd-session-timer {
-  font-size: 0.73rem;
+  font-size: 0.72rem;
   color: var(--text-secondary);
   font-family: var(--font-mono);
 }
@@ -234,7 +259,7 @@ function handleLogout() {
 
 @media (max-width: 760px) {
   .gd-header-inner {
-    gap: 0.65rem;
+    gap: 0.6rem;
   }
 
   .gd-session-meta {

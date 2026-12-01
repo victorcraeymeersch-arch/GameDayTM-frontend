@@ -3,6 +3,7 @@ import type {
   ActivityItem,
   PlayerDashboardData,
   Round,
+  RoundStandingEntry,
   RoundSubmission,
   SecretMissionStatus,
 } from '@/types/gameday'
@@ -16,12 +17,12 @@ interface RawPlayerDashboard {
   role?: 'HOST' | 'PLAYER'
   rank?: number
   points?: number
-  monopolyCash?: number
   secretMission?: string | null
   secretMissionStatus?: SecretMissionStatus
   activeRound?: Round | null
   mySubmission?: RoundSubmission | null
   submission?: RoundSubmission | null
+  roundStandings?: RoundStandingEntry[]
   recentActivity?: ActivityItem[]
   activities?: ActivityItem[]
   powerups?: PlayerDashboardData['powerups']
@@ -45,12 +46,12 @@ export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
       role: rawPlayer?.role ?? 'PLAYER',
       rank: Number(rawPlayer?.rank ?? 0),
       points: Number(rawPlayer?.points ?? 0),
-      monopolyCash: Number(rawPlayer?.monopolyCash ?? 0),
       secretMission: rawPlayer?.secretMission ?? null,
       secretMissionStatus: rawPlayer?.secretMissionStatus ?? 'ACTIVE',
     },
     activeRound: safeRaw.activeRound ?? null,
     mySubmission: safeRaw.mySubmission ?? safeRaw.submission ?? null,
+    roundStandings: Array.isArray(safeRaw.roundStandings) ? safeRaw.roundStandings : [],
     recentActivity: Array.isArray(safeRaw.recentActivity)
       ? safeRaw.recentActivity
       : Array.isArray(safeRaw.activities)
@@ -63,6 +64,7 @@ export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
 export async function submitRoundEntry(payload: {
   roundId: string
   content: string
+  scoreMetric?: number | null
 }): Promise<RoundSubmission> {
   return apiRequest<RoundSubmission>('/api/player/submissions', {
     method: 'POST',
@@ -70,6 +72,7 @@ export async function submitRoundEntry(payload: {
     body: {
       roundId: payload.roundId,
       content: payload.content.trim(),
+      scoreMetric: payload.scoreMetric ?? undefined,
     },
   })
 }

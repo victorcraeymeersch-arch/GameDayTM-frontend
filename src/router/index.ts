@@ -2,6 +2,8 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { setOnSessionExpire, useSession, verifySessionOrExpire } from '@/services/session'
 
 const PublicStageView = () => import('@/views/PublicStageView.vue')
+const PublicGameView = () => import('@/views/PublicGameView.vue')
+const StreamView = () => import('@/views/StreamView.vue')
 const LoginView = () => import('@/views/LoginView.vue')
 const PlayerDashboardView = () => import('@/views/PlayerDashboardView.vue')
 const HostPanelView = () => import('@/views/HostPanelView.vue')
@@ -13,7 +15,25 @@ export const router = createRouter({
       path: '/',
       name: 'public-stage',
       component: PublicStageView,
-      meta: { title: 'Live Stage — GameDay™' },
+      meta: { title: 'Live Leaderboard — GameDay™' },
+    },
+    {
+      path: '/public/game',
+      name: 'public-game-active',
+      component: PublicGameView,
+      meta: { title: 'Kijk-View — GameDay™' },
+    },
+    {
+      path: '/game/:roundId',
+      name: 'public-game-round',
+      component: PublicGameView,
+      meta: { title: 'Game Kijk-View — GameDay™' },
+    },
+    {
+      path: '/stream',
+      name: 'stream-view',
+      component: StreamView,
+      meta: { hideHeader: true, title: 'Stream Overlay — GameDay™' },
     },
     {
       path: '/login',
@@ -31,7 +51,7 @@ export const router = createRouter({
       path: '/host',
       name: 'host-panel',
       component: HostPanelView,
-      meta: { requiresAuth: true, requiresHost: true, title: 'Host God Mode — GameDay™' },
+      meta: { requiresAuth: true, requiresHost: true, title: 'Host Regiekamer — GameDay™' },
     },
     {
       path: '/:pathMatch(.*)*',

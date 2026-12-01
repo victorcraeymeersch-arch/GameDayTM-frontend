@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { LeaderboardPlayer } from '@/types/gameday'
-import { formatMonopolyCash } from '@/utils/formatters'
+import { formatSignedPoints } from '@/utils/formatters'
 
 defineProps<{
   players: LeaderboardPlayer[]
-  highlightMonopoly?: boolean
   currentUserId?: string | null
   loading?: boolean
   errorMessage?: string | null
+  title?: string
 }>()
 
 function rankClass(rank: number): string {
@@ -17,11 +17,23 @@ function rankClass(rank: number): string {
   return 'rank-other'
 }
 
-function rankMedal(rank: number): string {
-  if (rank === 1) return '1'
-  if (rank === 2) return '2'
-  if (rank === 3) return '3'
-  return String(rank)
+function rankLabel(rank: number): string {
+  return `${rank}e`
+}
+
+function rankMovement(player: LeaderboardPlayer): { text: string; cls: string } | null {
+  if (player.previousRank && player.previousRank !== player.rank) {
+    const diff = player.previousRank - player.rank
+    if (diff > 0) return { text: `▲ +${diff}`, cls: 'trend-up' }
+    return { text: `▼ ${diff}`, cls: 'trend-down' }
+  }
+  if (player.trendDelta && player.trendDelta !== 0) {
+    return {
+      text: `${formatSignedPoints(player.trendDelta)} ptn`,
+      cls: player.trendDelta > 0 ? 'trend-up' : 'trend-down',
+    }
+  }
+  return null
 }
 </script>
 
@@ -29,19 +41,17 @@ function rankMedal(rank: number): string {
   <section class="gd-card gd-card-pad leaderboard-card">
     <div class="section-head">
       <div>
-        <h2 class="section-title">Live Leaderboard</h2>
+        <h2 class="section-title">{{ title || 'Hoofd-Leaderboard (Totale Punten)' }}</h2>
         <p class="section-sub">
           <template v-if="loading && players.length === 0">
             Klassement wordt opgehaald...
           </template>
           <template v-else>
-            {{ players.length }} {{ players.length === 1 ? 'speler' : 'spelers' }} in het klassement
+            {{ players.length }} {{ players.length === 1 ? 'speler' : 'spelers' }} in het algemeen klassement
           </template>
         </p>
       </div>
-      <span v-if="highlightMonopoly" class="gd-badge gd-badge-amber">
-        Monopoly Cash Actief
-      </span>
+      <span class="gd-badge gd-badge-emerald">1e / 2e / 3e Ranking</span>
     </div>
 
     <div v-if="loading && players.length === 0" class="skeleton-list" aria-busy="true">
@@ -51,7 +61,6 @@ function rankMedal(rank: number): string {
           <div class="gd-skeleton skel-name" />
           <div class="gd-skeleton skel-sub" />
         </div>
-        <div class="gd-skeleton skel-cash" />
         <div class="gd-skeleton skel-pts" />
       </div>
     </div>
@@ -65,12 +74,12 @@ function rankMedal(rank: number): string {
       Nog geen spelers gevonden op het scoreboard.
     </div>
 
-    <div v-else class="board-list" role="table" aria-label="Leaderboard">
+    <div v-else class="board-list" role="table" aria-label="Hoofd-Leaderboard">
       <div class="board-head" role="row">
-        <span role="columnheader">#</span>
+        <span role="columnheader">Rank</span>
         <span role="columnheader">Speler</span>
-        <span role="columnheader" class="col-right">Monopoly Cash</span>
-        <span role="columnheader" class="col-right">Punten</span>
+        <span role="columnheader" class="col-right">Trend / Ronde</span>
+        <span role="columnheader" class="col-right">Totaal Punten</span>
       </div>
 
       <div
@@ -81,14 +90,13 @@ function rankMedal(rank: number): string {
           rankClass(player.rank),
           {
             'is-self': currentUserId && player.id === currentUserId,
-            'monopoly-focus': highlightMonopoly,
           },
         ]"
         role="row"
       >
         <div class="cell-rank" role="cell">
           <span class="rank-pill mono" :class="rankClass(player.rank)">
-            {{ rankMedal(player.rank) }}
+            {{ rankLabel(player.rank) }}
           </span>
         </div>
 
@@ -118,13 +126,21 @@ function rankMedal(rank: number): string {
           </div>
         </div>
 
-        <div class="cell-cash col-right" role="cell">
+        <div class="cell-trend col-right" role="cell">
           <span
-            class="cash-pill mono"
-            :class="{ 'cash-pill-focus': highlightMonopoly }"
+            v-if="rankMovement(player)"
+            class="trend-pill mono"
+            :class="rankMovement(player)?.cls"
           >
-            {{ formatMonopolyCash(player.monopolyCash) }}
+            {{ rankMovement(player)?.text }}
           </span>
+          <span
+            v-else-if="player.roundPoints !== null && player.roundPoints !== undefined && player.roundPoints !== 0"
+            class="trend-pill mono trend-up"
+          >
+            {{ formatSignedPoints(player.roundPoints) }} ronde
+          </span>
+          <span v-else class="trend-flat">—</span>
         </div>
 
         <div class="cell-points col-right" role="cell">
@@ -169,17 +185,17 @@ function rankMedal(rank: number): string {
 
 .skeleton-row {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) 92px 64px;
+  grid-template-columns: 46px minmax(0, 1fr) 72px;
   gap: 0.75rem;
   align-items: center;
   padding: 0.82rem 0.9rem;
   border-radius: var(--radius-md);
-  background: rgba(11, 19, 16, 0.55);
+  background: var(--bg-main);
   border: 1px solid var(--border-subtle);
 }
 
 .skel-rank {
-  width: 34px;
+  width: 38px;
   height: 34px;
   border-radius: 10px;
 }
@@ -200,13 +216,8 @@ function rankMedal(rank: number): string {
   height: 12px;
 }
 
-.skel-cash {
-  width: 84px;
-  height: 26px;
-}
-
 .skel-pts {
-  width: 52px;
+  width: 58px;
   height: 24px;
   justify-self: end;
 }
@@ -225,8 +236,9 @@ function rankMedal(rank: number): string {
 }
 
 .empty-error {
-  border-color: rgba(245, 158, 11, 0.4);
-  color: #fde68a;
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
 }
 
 .board-list {
@@ -237,7 +249,7 @@ function rankMedal(rank: number): string {
 
 .board-head {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 136px 104px;
+  grid-template-columns: 60px minmax(0, 1fr) 115px 104px;
   gap: 0.75rem;
   padding: 0 0.9rem 0.25rem;
   font-size: 0.73rem;
@@ -249,70 +261,72 @@ function rankMedal(rank: number): string {
 
 .board-row {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 136px 104px;
+  grid-template-columns: 60px minmax(0, 1fr) 115px 104px;
   gap: 0.75rem;
   align-items: center;
-  padding: 0.82rem 0.9rem;
+  padding: 0.85rem 0.95rem;
   border-radius: var(--radius-md);
-  background: rgba(11, 19, 16, 0.55);
+  background: #fafdfb;
   border: 1px solid var(--border-subtle);
   transition: transform 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .board-row:hover {
-  background: rgba(23, 42, 35, 0.75);
-  border-color: var(--border-strong);
+  background: var(--bg-card-hover);
+  border-color: var(--border-mint);
 }
 
 .board-row.rank-1 {
-  background: linear-gradient(90deg, rgba(163, 230, 53, 0.12) 0%, rgba(11, 19, 16, 0.65) 60%);
-  border-color: rgba(163, 230, 53, 0.45);
+  background: linear-gradient(90deg, #dcfce7 0%, #ffffff 72%);
+  border-color: #4ade80;
+  box-shadow: 0 4px 14px rgba(22, 163, 74, 0.1);
 }
 
 .board-row.rank-2 {
-  background: linear-gradient(90deg, rgba(16, 185, 129, 0.1) 0%, rgba(11, 19, 16, 0.65) 60%);
-  border-color: rgba(16, 185, 129, 0.38);
+  background: linear-gradient(90deg, #ecfdf5 0%, #ffffff 72%);
+  border-color: #86efac;
 }
 
 .board-row.rank-3 {
-  background: linear-gradient(90deg, rgba(245, 158, 11, 0.1) 0%, rgba(11, 19, 16, 0.65) 60%);
-  border-color: rgba(245, 158, 11, 0.35);
+  background: linear-gradient(90deg, #f7fee7 0%, #ffffff 72%);
+  border-color: #bef264;
 }
 
 .board-row.is-self {
-  box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.55);
+  box-shadow: inset 0 0 0 2px rgba(5, 150, 105, 0.45);
 }
 
 .rank-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
+  min-width: 40px;
   height: 34px;
+  padding: 0 0.45rem;
   border-radius: 10px;
-  font-weight: 700;
-  font-size: 0.95rem;
-  background: var(--bg-card);
+  font-weight: 800;
+  font-size: 0.9rem;
+  background: #f3fbf6;
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
 }
 
 .rank-pill.rank-1 {
-  background: rgba(163, 230, 53, 0.2);
-  border-color: var(--accent-lime);
-  color: var(--accent-lime);
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
 }
 
 .rank-pill.rank-2 {
-  background: rgba(16, 185, 129, 0.2);
-  border-color: var(--accent-primary);
-  color: #34d399;
+  background: #10b981;
+  border-color: #10b981;
+  color: #ffffff;
 }
 
 .rank-pill.rank-3 {
-  background: rgba(245, 158, 11, 0.2);
-  border-color: var(--accent-amber);
-  color: #fbbf24;
+  background: #65a30d;
+  border-color: #65a30d;
+  color: #ffffff;
 }
 
 .cell-player {
@@ -331,7 +345,7 @@ function rankMedal(rank: number): string {
 
 .player-name {
   font-weight: 700;
-  font-size: 1rem;
+  font-size: 1.02rem;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -355,23 +369,28 @@ function rankMedal(rank: number): string {
   justify-self: end;
 }
 
-.cash-pill {
+.trend-pill {
   display: inline-flex;
   align-items: center;
-  padding: 0.28rem 0.62rem;
-  border-radius: 8px;
-  font-size: 0.86rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
   font-weight: 700;
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid rgba(245, 158, 11, 0.25);
-  color: #fbbf24;
 }
 
-.cash-pill-focus {
-  background: rgba(245, 158, 11, 0.2);
-  border-color: rgba(245, 158, 11, 0.6);
-  box-shadow: 0 0 12px rgba(245, 158, 11, 0.15);
-  font-size: 0.94rem;
+.trend-up {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.trend-down {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.trend-flat {
+  color: var(--text-secondary);
+  opacity: 0.6;
 }
 
 .cell-points {
@@ -381,14 +400,15 @@ function rankMedal(rank: number): string {
 }
 
 .points-value {
-  font-size: 1.3rem;
-  font-weight: 700;
-  color: var(--accent-lime);
+  font-size: 1.35rem;
+  font-weight: 800;
+  color: var(--accent-primary);
 }
 
 .points-unit {
   font-size: 0.75rem;
   color: var(--text-secondary);
+  font-weight: 600;
 }
 
 @media (max-width: 680px) {
@@ -397,11 +417,11 @@ function rankMedal(rank: number): string {
   }
 
   .board-row {
-    grid-template-columns: 40px minmax(0, 1fr) auto;
+    grid-template-columns: 46px minmax(0, 1fr) auto;
     grid-template-areas:
       'rank player points'
-      'rank cash points';
-    gap: 0.35rem 0.65rem;
+      'rank trend points';
+    gap: 0.3rem 0.65rem;
   }
 
   .cell-rank {
@@ -412,8 +432,8 @@ function rankMedal(rank: number): string {
     grid-area: player;
   }
 
-  .cell-cash {
-    grid-area: cash;
+  .cell-trend {
+    grid-area: trend;
     justify-self: start;
     text-align: left;
   }

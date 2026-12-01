@@ -1,32 +1,36 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import ActiveRoundBanner from '@/components/ActiveRoundBanner.vue'
 import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
+import RoundStandingsCard from '@/components/RoundStandingsCard.vue'
 import BuiltInRoundModule from '@/components/rounds/BuiltInRoundModule.vue'
+import { useSmartPolling } from '@/composables/useSmartPolling'
 import { ApiError, getReadableApiError } from '@/services/apiClient'
 import { fetchPlayerDashboard } from '@/services/playerApi'
 import { useSession } from '@/services/session'
 import type { PlayerDashboardData, RoundSubmission, SecretMissionStatus } from '@/types/gameday'
-import {
-  formatMissionStatus,
-  formatMonopolyCash,
-  isInteractiveBuiltIn,
-} from '@/utils/formatters'
+import { formatMissionStatus, isInteractiveBuiltIn } from '@/utils/formatters'
+import { sanitizeSafeUrl } from '@/utils/urlSafety'
 
 const { user } = useSession()
 
 const dashboard = ref<PlayerDashboardData | null>(null)
 const loading = ref(true)
-const refreshing = ref(false)
 const errorMessage = ref<string | null>(null)
 const hideMissionText = ref(false)
-
-let refreshTimerId: number | null = null
 
 const playerInfo = computed(() => dashboard.value?.player)
 const activeRound = computed(() => dashboard.value?.activeRound ?? null)
 const mySubmission = computed(() => dashboard.value?.mySubmission ?? null)
-const hasBuiltInGame = computed(() => isInteractiveBuiltIn(activeRound.value?.builtInType))
+const roundStandings = computed(() => dashboard.value?.roundStandings ?? [])
+const powerups = computed(() => dashboard.value?.powerups ?? [])
+
+const showBuiltInModule = computed(
+  () =>
+    Boolean(activeRound.value) &&
+    (isInteractiveBuiltIn(activeRound.value?.builtInType) ||
+      Boolean(sanitizeSafeUrl(activeRound.value?.embedUrl))),
+)
 
 function missionBadgeClass(status: SecretMissionStatus | undefined): string {
   if (status === 'COMPLETED') return 'gd-badge-lime'
@@ -34,20 +38,26 @@ function missionBadgeClass(status: SecretMissionStatus | undefined): string {
   return 'gd-badge-emerald'
 }
 
-async function loadDashboard(silent = false) {
-  if (!silent) refreshing.value = true
+async function loadDashboard(): Promise<boolean> {
   try {
     const data = await fetchPlayerDashboard()
     dashboard.value = data
     errorMessage.value = null
+    return true
   } catch (err) {
-    if (err instanceof ApiError && err.isSessionExpired) return
+    if (err instanceof ApiError && err.isSessionExpired) return true
     errorMessage.value = getReadableApiError(err, 'Kon dashboard niet ophalen.')
+    return false
   } finally {
     loading.value = false
-    refreshing.value = false
   }
 }
+
+const { isRunning: refreshing, triggerNow } = useSmartPolling(loadDashboard, {
+  intervalMs: 5000,
+  maxBackoffMs: 24_000,
+  immediate: true,
+})
 
 function handleSubmissionSaved(saved: RoundSubmission) {
   if (dashboard.value) {
@@ -57,19 +67,6 @@ function handleSubmissionSaved(saved: RoundSubmission) {
     }
   }
 }
-
-onMounted(() => {
-  void loadDashboard(false)
-  refreshTimerId = window.setInterval(() => {
-    void loadDashboard(true)
-  }, 6000)
-})
-
-onUnmounted(() => {
-  if (refreshTimerId !== null) {
-    window.clearInterval(refreshTimerId)
-  }
-})
 </script>
 
 <template>
@@ -77,7 +74,7 @@ onUnmounted(() => {
     <BackendStatusBanner
       :retrying="refreshing"
       :error-message="errorMessage"
-      @retry="loadDashboard(false)"
+      @retry="triggerNow"
     />
 
     <!-- Speler Hero Stats -->
@@ -92,21 +89,14 @@ onUnmounted(() => {
         <div class="stat-tile">
           <span class="stat-label">Huidige Rank</span>
           <span class="stat-value mono rank-accent">
-            {{ playerInfo?.rank ? `#${playerInfo.rank}` : '—' }}
+            {{ playerInfo?.rank ? `${playerInfo.rank}e` : '—' }}
           </span>
         </div>
 
         <div class="stat-tile">
           <span class="stat-label">Totale Punten</span>
           <span class="stat-value mono points-accent">
-            {{ playerInfo?.points ?? user?.points ?? 0 }}
-          </span>
-        </div>
-
-        <div class="stat-tile">
-          <span class="stat-label">Monopoly Cash</span>
-          <span class="stat-value mono cash-accent">
-            {{ formatMonopolyCash(playerInfo?.monopolyCash ?? user?.monopolyCash ?? 0) }}
+            {{ playerInfo?.points ?? user?.points ?? 0 }} ptn
           </span>
         </div>
 
@@ -114,7 +104,7 @@ onUnmounted(() => {
           type="button"
           class="gd-btn gd-btn-sm refresh-btn"
           :disabled="refreshing"
-          @click="loadDashboard(false)"
+          @click="triggerNow"
         >
           {{ refreshing ? 'Verversen...' : 'Ververs' }}
         </button>
@@ -127,12 +117,28 @@ onUnmounted(() => {
     </div>
 
     <template v-else>
+      <!-- Actieve Powerups / Sabotages -->
+      <section v-if="powerups.length > 0" class="gd-card gd-card-pad powerups-card">
+        <span class="gd-label">Actieve Powerups & Sabotages</span>
+        <div class="powerup-pills">
+          <span
+            v-for="pw in powerups"
+            :key="pw.id"
+            class="gd-badge"
+            :class="pw.isSabotage ? 'gd-badge-amber' : 'gd-badge-lime'"
+            :title="pw.description"
+          >
+            {{ pw.isSabotage ? 'SABOTAGE:' : 'BOOST:' }} {{ pw.name }}
+          </span>
+        </div>
+      </section>
+
       <!-- Geheime Weekend-Opdracht -->
       <section class="gd-card gd-card-pad secret-mission-card">
         <div class="mission-top">
           <div class="mission-title-group">
-            <span class="classified-stamp mono">CLASSIFIED // EYES ONLY</span>
-            <h2>Geheime Weekend-Opdracht</h2>
+            <span class="classified-stamp mono">CLASSIFIED // ALLEEN VOOR JOU</span>
+            <h2>Geheime Opdracht</h2>
           </div>
 
           <div class="mission-actions">
@@ -157,24 +163,37 @@ onUnmounted(() => {
             {{ playerInfo.secretMission }}
           </p>
           <p v-else class="mission-empty">
-            De host heeft je nog geen geheime weekend-opdracht toegewezen.
+            De host heeft je nog geen geheime opdracht toegewezen.
           </p>
         </div>
 
         <p class="mission-footnote">
-          Houd deze opdracht geheim voor de andere spelers! De host keurt je missie op COMPLETED of FAILED.
+          Houd deze opdracht geheim voor je vrienden! De host kan hem afvinken als COMPLETED of FAILED.
         </p>
       </section>
 
       <!-- Actieve Ronde -->
-      <ActiveRoundBanner :round="activeRound" :show-dashboard-link="false" :loading="loading" />
+      <ActiveRoundBanner
+        :round="activeRound"
+        :show-dashboard-link="false"
+        :show-spectator-link="true"
+        :loading="loading"
+      />
 
-      <!-- Modulaire Ingebouwde Ronde Interactie -->
+      <!-- Modulaire Ingebouwde Ronde / Minigame Interactie -->
       <BuiltInRoundModule
-        v-if="activeRound && hasBuiltInGame"
+        v-if="activeRound && showBuiltInModule"
         :round="activeRound"
         :submission="mySubmission"
         @submitted="handleSubmissionSaved"
+      />
+
+      <!-- Ronde-tussenstand voor het huidige spel -->
+      <RoundStandingsCard
+        v-if="activeRound || roundStandings.length > 0"
+        :round="activeRound"
+        :standings="roundStandings"
+        :loading="loading"
       />
     </template>
   </main>
@@ -221,11 +240,11 @@ onUnmounted(() => {
 }
 
 .stat-tile {
-  min-width: 120px;
-  padding: 0.72rem 0.95rem;
+  min-width: 132px;
+  padding: 0.72rem 1rem;
   border-radius: var(--radius-md);
-  background: rgba(11, 19, 16, 0.68);
-  border: 1px solid var(--border-subtle);
+  background: #f4fcf7;
+  border: 1px solid var(--border-mint);
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
@@ -240,8 +259,8 @@ onUnmounted(() => {
 }
 
 .stat-value {
-  font-size: 1.35rem;
-  font-weight: 700;
+  font-size: 1.4rem;
+  font-weight: 800;
 }
 
 .rank-accent {
@@ -249,11 +268,7 @@ onUnmounted(() => {
 }
 
 .points-accent {
-  color: var(--accent-lime);
-}
-
-.cash-accent {
-  color: #fbbf24;
+  color: var(--accent-primary);
 }
 
 .refresh-btn {
@@ -269,19 +284,30 @@ onUnmounted(() => {
   color: var(--text-secondary);
 }
 
-/* Secret Mission Card */
+.powerups-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.powerup-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .secret-mission-card {
   position: relative;
   background:
     repeating-linear-gradient(
       -45deg,
-      rgba(16, 185, 129, 0.03),
-      rgba(16, 185, 129, 0.03) 12px,
+      rgba(16, 185, 129, 0.04),
+      rgba(16, 185, 129, 0.04) 12px,
       transparent 12px,
       transparent 24px
     ),
-    var(--bg-card);
-  border-color: rgba(16, 185, 129, 0.4);
+    #ffffff;
+  border-color: var(--border-mint);
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
@@ -318,12 +344,13 @@ onUnmounted(() => {
 .mission-body {
   padding: 1rem 1.1rem;
   border-radius: var(--radius-md);
-  background: rgba(11, 19, 16, 0.82);
-  border: 1px dashed rgba(16, 185, 129, 0.45);
+  background: #f5fcf8;
+  border: 1px dashed var(--accent-emerald);
 }
 
 .mission-body.is-redacted {
-  border-color: rgba(245, 158, 11, 0.45);
+  background: #fffbeb;
+  border-color: var(--accent-amber);
 }
 
 .mission-text {
@@ -335,7 +362,7 @@ onUnmounted(() => {
 
 .redacted-text {
   font-size: 0.84rem;
-  color: #fbbf24;
+  color: #b45309;
   letter-spacing: 0.04em;
 }
 

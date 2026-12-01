@@ -5,11 +5,12 @@ export type SecretMissionStatus = 'ACTIVE' | 'COMPLETED' | 'FAILED'
 export type RoundStatus = 'UPCOMING' | 'ACTIVE' | 'FINISHED'
 
 export type RoundCategory =
-  | 'BOARDGAME'
   | 'PARTY'
-  | 'TRIVIA'
   | 'AI_SURVIVAL'
   | 'WIKIPEDIA'
+  | 'TRIVIA'
+  | 'MINIGAME'
+  | 'EXTERNAL'
   | 'SPEEDRUN'
   | 'OTHER'
   | (string & {})
@@ -19,11 +20,13 @@ export type BuiltInRoundType =
   | 'DEATH_BY_AI'
   | 'WIKIPEDIA_RACE'
   | 'HOT_TAKE_VOTE'
+  | 'TRIVIA'
+  | 'REACTION_TEST'
+  | 'NUMBER_DUEL'
   | (string & {})
 
 export type ActivityType =
   | 'POINTS'
-  | 'MONOPOLY'
   | 'POWERUP'
   | 'SABOTAGE'
   | 'ROUND'
@@ -37,7 +40,6 @@ export interface AuthUser {
   displayName: string
   role: UserRole
   points?: number
-  monopolyCash?: number
   secretMission?: string | null
   secretMissionStatus?: SecretMissionStatus
 }
@@ -66,8 +68,14 @@ export interface Round {
   description: string
   status: RoundStatus
   externalUrl?: string | null
+  embedUrl?: string | null
   builtInType?: BuiltInRoundType | null
   scenarioPrompt?: string | null
+  rules?: string | null
+  durationSeconds?: number | null
+  startedAt?: string | null
+  endsAt?: string | null
+  autoScoreMode?: string | null
   order?: number
   createdAt?: string
   updatedAt?: string
@@ -87,9 +95,22 @@ export interface LeaderboardPlayer {
   displayName: string
   rank: number
   points: number
-  monopolyCash: number
+  previousRank?: number | null
+  trendDelta?: number | null
+  roundPoints?: number | null
   role?: UserRole
   activePowerups?: PowerupBadge[]
+}
+
+export interface RoundStandingEntry {
+  userId: string
+  username?: string
+  displayName: string
+  rank: number
+  score: number
+  metricLabel?: string | null
+  note?: string | null
+  status?: string | null
 }
 
 export interface ActivityItem {
@@ -100,9 +121,9 @@ export interface ActivityItem {
   playerId?: string | null
   playerName?: string | null
   deltaPoints?: number | null
-  deltaMonopoly?: number | null
   isSabotage?: boolean
   powerupName?: string | null
+  roundId?: string | null
   roundTitle?: string | null
   createdAt: string
 }
@@ -111,8 +132,18 @@ export interface PublicOverviewResponse {
   activeRound: Round | null
   rounds?: Round[]
   leaderboard: LeaderboardPlayer[]
+  roundStandings: RoundStandingEntry[]
   activityFeed: ActivityItem[]
   serverTime?: string
+}
+
+export interface PublicGameDetailResponse {
+  round: Round | null
+  rounds: Round[]
+  standings: RoundStandingEntry[]
+  leaderboard: LeaderboardPlayer[]
+  publicSubmissions: RoundSubmission[]
+  activityFeed: ActivityItem[]
 }
 
 export interface RoundSubmission {
@@ -122,6 +153,7 @@ export interface RoundSubmission {
   username?: string
   displayName?: string
   content: string
+  scoreMetric?: number | null
   pointsAwarded?: number | null
   hostNote?: string | null
   createdAt: string
@@ -136,12 +168,12 @@ export interface PlayerDashboardData {
     role: UserRole
     rank: number
     points: number
-    monopolyCash: number
     secretMission: string | null
     secretMissionStatus: SecretMissionStatus
   }
   activeRound: Round | null
   mySubmission: RoundSubmission | null
+  roundStandings: RoundStandingEntry[]
   recentActivity: ActivityItem[]
   powerups?: PowerupBadge[]
 }
@@ -152,7 +184,6 @@ export interface HostPlayerRecord {
   displayName: string
   role: UserRole
   points: number
-  monopolyCash: number
   secretMission: string | null
   secretMissionStatus: SecretMissionStatus
   createdAt?: string
@@ -162,12 +193,7 @@ export interface AdjustPointsPayload {
   userId: string
   delta: number
   reason: string
-}
-
-export interface AdjustMonopolyPayload {
-  userId: string
-  delta: number
-  reason: string
+  roundId?: string
 }
 
 export interface SendPowerupPayload {
@@ -176,7 +202,6 @@ export interface SendPowerupPayload {
   description: string
   isSabotage: boolean
   pointsDelta?: number
-  monopolyDelta?: number
 }
 
 export interface UpsertRoundPayload {
@@ -185,8 +210,11 @@ export interface UpsertRoundPayload {
   description: string
   status: RoundStatus
   externalUrl?: string | null
+  embedUrl?: string | null
   builtInType?: BuiltInRoundType | null
   scenarioPrompt?: string | null
+  rules?: string | null
+  durationSeconds?: number | null
 }
 
 export interface GradeSubmissionPayload {
@@ -201,7 +229,6 @@ export interface CreatePlayerPayload {
   password: string
   secretMission?: string
   points?: number
-  monopolyCash?: number
 }
 
 export interface UpdateMissionPayload {

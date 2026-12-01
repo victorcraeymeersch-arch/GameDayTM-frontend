@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
 import HostEconomyTab from '@/components/host/HostEconomyTab.vue'
 import HostPlayersTab from '@/components/host/HostPlayersTab.vue'
@@ -61,6 +61,10 @@ function handleTabUpdated(message: string) {
 onMounted(() => {
   void loadHostData()
 })
+
+onUnmounted(() => {
+  if (toastTimerId !== null) window.clearTimeout(toastTimerId)
+})
 </script>
 
 <template>
@@ -74,14 +78,14 @@ onMounted(() => {
     <section class="gd-card gd-card-pad gd-card-amber host-header-card">
       <div class="host-title-block">
         <div class="host-badges">
-          <span class="gd-badge gd-badge-amber">HOST GOD MODE</span>
+          <span class="gd-badge gd-badge-amber">HOST REGIEKAMER</span>
           <span class="gd-badge gd-badge-muted mono">
             {{ players.filter((p) => p.role !== 'HOST').length }} spelers • {{ rounds.length }} rondes
           </span>
         </div>
         <h1>GameDay™ Regiekamer</h1>
         <p class="host-sub">
-          Beheer live punten, Monopoly cash, snelle acties, custom powerups, custom rondes en geheime opdrachten.
+          Beheer live punten, ranking-uitslagen, snelle acties, minigames, live inzendingen, wachtwoorden en geheime opdrachten.
         </p>
       </div>
 
@@ -110,7 +114,7 @@ onMounted(() => {
         :class="{ 'is-active': activeTab === 'economy' }"
         @click="activeTab = 'economy'"
       >
-        1. Punten, Monopoly & Snelle Acties
+        1. Punten, Ranking & Snelle Acties
       </button>
       <button
         type="button"
@@ -118,7 +122,7 @@ onMounted(() => {
         :class="{ 'is-active': activeTab === 'rounds' }"
         @click="activeTab = 'rounds'"
       >
-        2. Rondes & Custom Rondes
+        2. Rondes & Minigames
       </button>
       <button
         type="button"
@@ -126,7 +130,7 @@ onMounted(() => {
         :class="{ 'is-active': activeTab === 'submissions' }"
         @click="activeTab = 'submissions'"
       >
-        3. Inzendingen Beoordelen
+        3. Live Meekijken & Auto-Score
       </button>
       <button
         type="button"
@@ -134,7 +138,7 @@ onMounted(() => {
         :class="{ 'is-active': activeTab === 'players' }"
         @click="activeTab = 'players'"
       >
-        4. Spelers & Geheime Opdrachten
+        4. Vrienden, Wachtwoorden & Opdrachten
       </button>
     </nav>
 
@@ -147,6 +151,7 @@ onMounted(() => {
       <HostEconomyTab
         v-if="activeTab === 'economy'"
         :players="players"
+        :rounds="rounds"
         @updated="handleTabUpdated"
         @error="showError"
       />
@@ -236,10 +241,10 @@ onMounted(() => {
 }
 
 .tab-btn.is-active {
-  background: rgba(16, 185, 129, 0.16);
+  background: #dcfce7;
   border-color: var(--accent-primary);
   color: var(--text-primary);
-  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25);
+  box-shadow: 0 0 0 1px rgba(5, 150, 105, 0.25);
 }
 
 .loading-box {

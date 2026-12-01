@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import {
   BUILT_IN_MODULES,
   ROUND_CATEGORIES,
@@ -9,7 +10,8 @@ import {
 import { getReadableApiError } from '@/services/apiClient'
 import { createHostRound, updateHostRound } from '@/services/hostApi'
 import type { BuiltInRoundType, Round, RoundCategory, RoundStatus } from '@/types/gameday'
-import { formatBuiltInType } from '@/utils/formatters'
+import { formatBuiltInType, formatDurationSeconds } from '@/utils/formatters'
+import { sanitizeSafeUrl } from '@/utils/urlSafety'
 
 defineProps<{
   rounds: Round[]
@@ -35,19 +37,25 @@ const form = reactive<{
   description: string
   status: RoundStatus
   externalUrl: string
+  embedUrl: string
   builtInSelect: string
   customBuiltInType: string
   scenarioPrompt: string
+  rules: string
+  durationSeconds: number | null
 }>({
   title: '',
-  categorySelect: 'PARTY',
+  categorySelect: 'MINIGAME',
   customCategory: '',
   description: '',
   status: 'UPCOMING',
   externalUrl: '',
+  embedUrl: '',
   builtInSelect: 'NONE',
   customBuiltInType: '',
   scenarioPrompt: '',
+  rules: '',
+  durationSeconds: 120,
 })
 
 const resolvedCategory = computed<RoundCategory>(() => {
@@ -67,14 +75,17 @@ const resolvedBuiltInType = computed<BuiltInRoundType>(() => {
 function resetForm() {
   editingRoundId.value = null
   form.title = ''
-  form.categorySelect = 'PARTY'
+  form.categorySelect = 'MINIGAME'
   form.customCategory = ''
   form.description = ''
   form.status = 'UPCOMING'
   form.externalUrl = ''
+  form.embedUrl = ''
   form.builtInSelect = 'NONE'
   form.customBuiltInType = ''
   form.scenarioPrompt = ''
+  form.rules = ''
+  form.durationSeconds = 120
 }
 
 function applyTemplate(tpl: RoundTemplateConfig) {
@@ -99,6 +110,8 @@ function applyTemplate(tpl: RoundTemplateConfig) {
 
   form.description = tpl.description
   form.scenarioPrompt = tpl.scenarioPrompt
+  form.rules = tpl.rules
+  form.durationSeconds = tpl.durationSeconds ?? 120
   form.status = 'ACTIVE'
 }
 
@@ -126,11 +139,26 @@ function startEdit(round: Round) {
   form.description = round.description ?? ''
   form.status = round.status
   form.externalUrl = round.externalUrl ?? ''
+  form.embedUrl = round.embedUrl ?? ''
   form.scenarioPrompt = round.scenarioPrompt ?? ''
+  form.rules = round.rules ?? ''
+  form.durationSeconds = round.durationSeconds ?? null
 }
 
 async function handleSubmit() {
   if (!form.title.trim() || saving.value) return
+
+  const cleanExternal = form.externalUrl.trim()
+  const cleanEmbed = form.embedUrl.trim()
+  if (cleanExternal && !sanitizeSafeUrl(cleanExternal)) {
+    emit('error', 'Externe URL moet beginnen met http:// of https://.')
+    return
+  }
+  if (cleanEmbed && !sanitizeSafeUrl(cleanEmbed)) {
+    emit('error', 'Embed URL moet beginnen met http:// of https://.')
+    return
+  }
+
   saving.value = true
   try {
     const payload = {
@@ -138,9 +166,13 @@ async function handleSubmit() {
       category: resolvedCategory.value,
       description: form.description.trim(),
       status: form.status,
-      externalUrl: form.externalUrl.trim() || null,
+      externalUrl: cleanExternal || null,
+      embedUrl: cleanEmbed || null,
       builtInType: resolvedBuiltInType.value || 'NONE',
       scenarioPrompt: form.scenarioPrompt.trim() || null,
+      rules: form.rules.trim() || null,
+      durationSeconds:
+        form.durationSeconds && form.durationSeconds > 0 ? Number(form.durationSeconds) : null,
     }
 
     if (editingRoundId.value) {
@@ -183,9 +215,9 @@ function statusBadgeClass(status: RoundStatus): string {
     <section class="gd-card gd-card-pad">
       <div class="section-head">
         <div>
-          <h3>{{ editingRoundId ? 'Ronde Bewerken' : 'Nieuwe / Custom Ronde Aanmaken' }}</h3>
+          <h3>{{ editingRoundId ? 'Ronde Bewerken' : 'Nieuwe Ronde / Minigame Starten' }}</h3>
           <p class="panel-sub">
-            Configureer externe browsergames, boardgames, Death by AI of verzin ter plekke een custom ronde-categorie/type.
+            Start ingebouwde minigames direct op spelersschermen (Reaction Duel, Number Duel, Death by AI, Hot Takes, Wikipedia Race) of koppel een externe game (Minecraft, Gartic Phone, Chess).
           </p>
         </div>
 
@@ -200,12 +232,12 @@ function statusBadgeClass(status: RoundStatus): string {
       </div>
 
       <div class="template-row">
-        <span class="gd-label">Snelle start-templates:</span>
+        <span class="gd-label">Snelle game-templates:</span>
         <button
           v-for="tpl in ROUND_TEMPLATES"
           :key="tpl.label"
           type="button"
-          class="gd-btn gd-btn-sm"
+          class="gd-btn gd-btn-sm gd-btn-lime"
           @click="applyTemplate(tpl)"
         >
           {{ tpl.label }}
@@ -221,7 +253,7 @@ function statusBadgeClass(status: RoundStatus): string {
               v-model="form.title"
               type="text"
               class="gd-input"
-              placeholder="Bijv. Death by AI: Vulkaanuitbarsting"
+              placeholder="Bijv. Reaction Duel: Wie heeft de snelste klik?"
               required
             />
           </div>
@@ -244,7 +276,7 @@ function statusBadgeClass(status: RoundStatus): string {
             v-model="form.customCategory"
             type="text"
             class="gd-input"
-            placeholder="Bijv. JACKBOX of FINALE_TWIST"
+            placeholder="Bijv. MINECRAFT of FINALE_TWIST"
           />
         </div>
 
@@ -259,18 +291,44 @@ function statusBadgeClass(status: RoundStatus): string {
           </div>
 
           <div class="gd-field">
-            <label class="gd-label" for="round-builtin">Ingebouwd type</label>
+            <label class="gd-label" for="round-builtin">Ingebouwde Game-Module</label>
             <select id="round-builtin" v-model="form.builtInSelect" class="gd-select">
               <option value="NONE">Geen (externe game / live)</option>
               <option v-for="mod in builtInOptions" :key="mod.type" :value="mod.type">
-                {{ mod.type }}
+                {{ mod.badgeLabel }} ({{ mod.type }})
               </option>
               <option value="CUSTOM">+ Custom Ingebouwd Type...</option>
             </select>
           </div>
 
           <div class="gd-field">
-            <label class="gd-label" for="round-url">Externe URL (optioneel)</label>
+            <label class="gd-label" for="round-duration">Timer Duur (seconden)</label>
+            <input
+              id="round-duration"
+              v-model.number="form.durationSeconds"
+              type="number"
+              min="0"
+              step="15"
+              class="gd-input mono"
+              placeholder="Bijv. 90"
+            />
+          </div>
+        </div>
+
+        <div v-if="form.builtInSelect === 'CUSTOM'" class="gd-field">
+          <label class="gd-label" for="round-custom-builtin">Custom Ingebouwd Type (activeert inzendingen op /speler)</label>
+          <input
+            id="round-custom-builtin"
+            v-model="form.customBuiltInType"
+            type="text"
+            class="gd-input"
+            placeholder="Bijv. DRAWING_PITCH of RAP_BATTLE"
+          />
+        </div>
+
+        <div class="form-grid-2-equal">
+          <div class="gd-field">
+            <label class="gd-label" for="round-url">Externe Link (nieuw tabblad)</label>
             <input
               id="round-url"
               v-model="form.externalUrl"
@@ -279,17 +337,17 @@ function statusBadgeClass(status: RoundStatus): string {
               placeholder="https://garticphone.com/..."
             />
           </div>
-        </div>
 
-        <div v-if="form.builtInSelect === 'CUSTOM'" class="gd-field">
-          <label class="gd-label" for="round-custom-builtin">Custom Ingebouwd Type (activeert automatisch inzendingen op /speler)</label>
-          <input
-            id="round-custom-builtin"
-            v-model="form.customBuiltInType"
-            type="text"
-            class="gd-input"
-            placeholder="Bijv. DRAWING_PITCH of RAP_BATTLE"
-          />
+          <div class="gd-field">
+            <label class="gd-label" for="round-embed">Embed Iframe URL (optioneel)</label>
+            <input
+              id="round-embed"
+              v-model="form.embedUrl"
+              type="url"
+              class="gd-input"
+              placeholder="https://... (indien embedbaar in iframe)"
+            />
+          </div>
         </div>
 
         <div class="gd-field">
@@ -303,15 +361,28 @@ function statusBadgeClass(status: RoundStatus): string {
           />
         </div>
 
-        <div class="gd-field">
-          <label class="gd-label" for="round-prompt">Scenario Prompt (voor Death by AI / opdracht)</label>
-          <textarea
-            id="round-prompt"
-            v-model="form.scenarioPrompt"
-            class="gd-textarea"
-            rows="3"
-            placeholder="Bijv. Je staat in een skilift die plotseling stilvalt terwijl een boze beer onder je wacht. Hoe overleef je?"
-          />
+        <div class="form-grid-2-equal">
+          <div class="gd-field">
+            <label class="gd-label" for="round-prompt">Scenario / Stelling / Opdracht</label>
+            <textarea
+              id="round-prompt"
+              v-model="form.scenarioPrompt"
+              class="gd-textarea"
+              rows="3"
+              placeholder="Bijv. Death by AI scenario of Hot Take stelling..."
+            />
+          </div>
+
+          <div class="gd-field">
+            <label class="gd-label" for="round-rules">Spelregels (optioneel)</label>
+            <textarea
+              id="round-rules"
+              v-model="form.rules"
+              class="gd-textarea"
+              rows="3"
+              placeholder="Bijv. Geen zoekbalk gebruiken, hoogste score na 2 min wint..."
+            />
+          </div>
         </div>
 
         <div class="form-footer">
@@ -351,16 +422,25 @@ function statusBadgeClass(status: RoundStatus): string {
               >
                 {{ formatBuiltInType(round.builtInType) }}
               </span>
+              <span v-if="round.durationSeconds" class="gd-badge gd-badge-muted mono">
+                Timer: {{ formatDurationSeconds(round.durationSeconds) }}
+              </span>
             </div>
 
             <h4 class="round-title">{{ round.title }}</h4>
             <p v-if="round.description" class="round-desc">{{ round.description }}</p>
             <p v-if="round.scenarioPrompt" class="round-prompt">
-              Prompt: "{{ round.scenarioPrompt }}"
+              Opdracht: "{{ round.scenarioPrompt }}"
+            </p>
+            <p v-if="round.rules" class="round-rules">
+              Regels: {{ round.rules }}
             </p>
           </div>
 
           <div class="round-actions">
+            <RouterLink :to="`/game/${encodeURIComponent(round.id)}`" class="gd-btn gd-btn-sm">
+              Kijk-View
+            </RouterLink>
             <button
               v-if="round.status !== 'ACTIVE'"
               type="button"
@@ -379,11 +459,7 @@ function statusBadgeClass(status: RoundStatus): string {
             >
               Afronden
             </button>
-            <button
-              type="button"
-              class="gd-btn gd-btn-sm"
-              @click="startEdit(round)"
-            >
+            <button type="button" class="gd-btn gd-btn-sm" @click="startEdit(round)">
               Bewerk
             </button>
           </div>
@@ -435,6 +511,12 @@ function statusBadgeClass(status: RoundStatus): string {
   gap: 0.85rem;
 }
 
+.form-grid-2-equal {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
 .form-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -443,6 +525,7 @@ function statusBadgeClass(status: RoundStatus): string {
 
 @media (max-width: 780px) {
   .form-grid-2,
+  .form-grid-2-equal,
   .form-grid-3 {
     grid-template-columns: 1fr;
   }
@@ -473,21 +556,21 @@ function statusBadgeClass(status: RoundStatus): string {
   gap: 1rem;
   padding: 1rem;
   border-radius: var(--radius-md);
-  background: rgba(11, 19, 16, 0.55);
+  background: #f6fcf9;
   border: 1px solid var(--border-subtle);
   flex-wrap: wrap;
 }
 
 .round-row.is-active-round {
-  border-color: rgba(16, 185, 129, 0.5);
-  background: rgba(16, 185, 129, 0.08);
+  border-color: var(--accent-primary);
+  background: #ecfdf5;
 }
 
 .round-main {
   flex: 1 1 380px;
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.35rem;
 }
 
 .round-badges {
@@ -497,7 +580,7 @@ function statusBadgeClass(status: RoundStatus): string {
 }
 
 .round-title {
-  font-size: 1.05rem;
+  font-size: 1.06rem;
 }
 
 .round-desc {
@@ -506,13 +589,19 @@ function statusBadgeClass(status: RoundStatus): string {
 }
 
 .round-prompt {
-  font-size: 0.84rem;
-  color: var(--accent-lime);
+  font-size: 0.86rem;
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.round-rules {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
 }
 
 .round-actions {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.45rem;
   align-items: center;
   flex-wrap: wrap;
 }

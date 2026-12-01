@@ -1,26 +1,29 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import RoundTimerBadge from '@/components/RoundTimerBadge.vue'
 import { getRoundCategoryConfig } from '@/config/gameModules'
 import type { Round } from '@/types/gameday'
 import { formatBuiltInType, isInteractiveBuiltIn } from '@/utils/formatters'
+import { sanitizeSafeUrl } from '@/utils/urlSafety'
 
 const props = defineProps<{
   round: Round | null
   upcomingRound?: Round | null
   showDashboardLink?: boolean
+  showSpectatorLink?: boolean
   loading?: boolean
 }>()
 
 const hasBuiltIn = computed(() => isInteractiveBuiltIn(props.round?.builtInType))
 const categoryConfig = computed(() => getRoundCategoryConfig(props.round?.category))
-const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopoly))
+const safeExternalUrl = computed(() => sanitizeSafeUrl(props.round?.externalUrl))
 </script>
 
 <template>
   <section
     class="gd-card gd-card-pad stage-banner"
-    :class="round ? (isBoardgame ? 'gd-card-amber' : 'gd-card-glow') : ''"
+    :class="round ? 'gd-card-glow' : ''"
   >
     <template v-if="loading && !round">
       <div class="skeleton-banner">
@@ -39,7 +42,7 @@ const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopol
         <div class="banner-badges">
           <span class="gd-badge gd-badge-emerald">
             <span class="live-dot" aria-hidden="true" />
-            Actieve Ronde
+            {{ round.status === 'ACTIVE' ? 'Actieve Ronde' : round.status }}
           </span>
           <span class="gd-badge" :class="categoryConfig.badgeClass">
             {{ round.category }}
@@ -47,6 +50,7 @@ const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopol
           <span v-if="hasBuiltIn" class="gd-badge gd-badge-muted">
             Ingebouwd: {{ formatBuiltInType(round.builtInType) }}
           </span>
+          <RoundTimerBadge :round="round" />
         </div>
       </div>
 
@@ -59,12 +63,16 @@ const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopol
             <div class="scenario-label">Scenario / Opdracht</div>
             <p class="scenario-text">{{ round.scenarioPrompt }}</p>
           </div>
+
+          <div v-if="round.rules" class="rules-line">
+            <strong>Regels:</strong> {{ round.rules }}
+          </div>
         </div>
 
         <div class="banner-actions">
           <a
-            v-if="round.externalUrl"
-            :href="round.externalUrl"
+            v-if="safeExternalUrl"
+            :href="safeExternalUrl"
             target="_blank"
             rel="noopener noreferrer"
             class="gd-btn gd-btn-primary banner-cta"
@@ -78,7 +86,15 @@ const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopol
             to="/speler"
             class="gd-btn gd-btn-lime banner-cta"
           >
-            Naar Spelersdashboard →
+            Speel in Spelersdashboard →
+          </RouterLink>
+
+          <RouterLink
+            v-if="showSpectatorLink !== false"
+            :to="`/game/${encodeURIComponent(round.id)}`"
+            class="gd-btn banner-cta"
+          >
+            Kijk-View Openen
           </RouterLink>
         </div>
       </div>
@@ -109,8 +125,8 @@ const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopol
   position: relative;
   overflow: hidden;
   background:
-    radial-gradient(circle at 100% 0%, rgba(16, 185, 129, 0.16), transparent 52%),
-    linear-gradient(160deg, #152820 0%, #101d18 100%);
+    radial-gradient(circle at 100% 0%, rgba(16, 185, 129, 0.14), transparent 52%),
+    linear-gradient(160deg, #ffffff 0%, #f1fcf5 100%);
 }
 
 .skeleton-banner {
@@ -191,11 +207,11 @@ const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopol
 }
 
 .scenario-box {
-  margin-top: 0.35rem;
+  margin-top: 0.25rem;
   padding: 0.9rem 1.05rem;
-  background: rgba(11, 19, 16, 0.72);
-  border: 1px solid rgba(16, 185, 129, 0.3);
-  border-left: 3px solid var(--accent-lime);
+  background: #f5fcf8;
+  border: 1px solid var(--border-mint);
+  border-left: 4px solid var(--accent-primary);
   border-radius: var(--radius-md);
 }
 
@@ -204,26 +220,36 @@ const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopol
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--accent-lime);
-  margin-bottom: 0.3rem;
+  color: var(--accent-primary);
+  margin-bottom: 0.28rem;
 }
 
 .scenario-text {
   color: var(--text-primary);
   font-size: 0.98rem;
   white-space: pre-wrap;
+  font-weight: 500;
+}
+
+.rules-line {
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.75rem;
 }
 
 .banner-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.7rem;
+  gap: 0.65rem;
   align-items: center;
 }
 
 .banner-cta {
-  padding: 0.78rem 1.2rem;
-  font-size: 0.95rem;
+  padding: 0.72rem 1.15rem;
+  font-size: 0.93rem;
 }
 
 .banner-idle {
@@ -240,7 +266,7 @@ const isBoardgame = computed(() => Boolean(categoryConfig.value.highlightMonopol
   align-items: flex-start;
   gap: 0.35rem;
   padding: 0.85rem 1rem;
-  background: rgba(11, 19, 16, 0.55);
+  background: #ffffff;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }

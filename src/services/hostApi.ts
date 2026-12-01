@@ -1,6 +1,5 @@
-import { apiRequest } from '@/services/apiClient'
+import { ApiError, apiRequest } from '@/services/apiClient'
 import type {
-  AdjustMonopolyPayload,
   AdjustPointsPayload,
   CreatePlayerPayload,
   GradeSubmissionPayload,
@@ -29,20 +28,7 @@ export async function adjustPlayerPoints(payload: AdjustPointsPayload): Promise<
       delta: payload.delta,
       points: payload.delta,
       reason: payload.reason.trim(),
-    },
-  })
-}
-
-export async function adjustMonopolyCash(payload: AdjustMonopolyPayload): Promise<unknown> {
-  return apiRequest('/api/host/monopoly', {
-    method: 'POST',
-    auth: true,
-    body: {
-      userId: payload.userId,
-      playerId: payload.userId,
-      delta: payload.delta,
-      amount: payload.delta,
-      reason: payload.reason.trim(),
+      roundId: payload.roundId ?? undefined,
     },
   })
 }
@@ -58,7 +44,6 @@ export async function sendPowerupOrSabotage(payload: SendPowerupPayload): Promis
       description: payload.description.trim(),
       isSabotage: payload.isSabotage,
       pointsDelta: payload.pointsDelta ?? 0,
-      monopolyDelta: payload.monopolyDelta ?? 0,
     },
   })
 }
@@ -79,7 +64,10 @@ export async function createHostRound(payload: UpsertRoundPayload): Promise<Roun
     body: {
       ...payload,
       externalUrl: payload.externalUrl?.trim() || null,
+      embedUrl: payload.embedUrl?.trim() || null,
       scenarioPrompt: payload.scenarioPrompt?.trim() || null,
+      rules: payload.rules?.trim() || null,
+      durationSeconds: payload.durationSeconds ?? null,
       builtInType: payload.builtInType || 'NONE',
     },
   })
@@ -144,7 +132,6 @@ export async function createHostPlayer(payload: CreatePlayerPayload): Promise<Ho
       password: payload.password,
       secretMission: payload.secretMission?.trim() || null,
       points: payload.points ?? 0,
-      monopolyCash: payload.monopolyCash ?? 1500,
     },
   })
 }
@@ -167,11 +154,56 @@ export async function updatePlayerSecretMission(
 }
 
 export async function resetPlayerPassword(payload: ResetPasswordPayload): Promise<unknown> {
-  return apiRequest(`/api/host/players/${encodeURIComponent(payload.userId)}/reset-password`, {
-    method: 'POST',
-    auth: true,
-    body: {
-      password: payload.password,
-    },
-  })
+  const encodedId = encodeURIComponent(payload.userId)
+  const body = { password: payload.password, newPassword: payload.password }
+
+  const candidates: Array<{ path: string; method: 'POST' | 'PATCH' | 'PUT' }> = [
+    { path: `/api/host/players/${encodedId}/reset-password`, method: 'POST' },
+    { path: `/api/host/players/${encodedId}/password`, method: 'PATCH' },
+    { path: `/api/host/players/${encodedId}/password`, method: 'PUT' },
+    { path: `/api/host/players/${encodedId}`, method: 'PATCH' },
+  ]
+
+  let lastError: unknown
+  for (const candidate of candidates) {
+    try {
+      return await apiRequest(candidate.path, {
+        method: candidate.method,
+        auth: true,
+        body,
+      })
+    } catch (err) {
+      lastError = err
+      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+        continue
+      }
+      throw err
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Wachtwoord resetten niet beschikbaar.')
+}
+
+export async function deleteHostPlayer(userId: string): Promise<void> {
+  const encodedId = encodeURIComponent(userId)
+  const candidates = [`/api/host/players/${encodedId}`, `/api/host/users/${encodedId}`]
+
+  let lastError: unknown
+  for (const path of candidates) {
+    try {
+      await apiRequest(path, {
+        method: 'DELETE',
+        auth: true,
+      })
+      return
+    } catch (err) {
+      lastError = err
+      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+        continue
+      }
+      throw err
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Speler verwijderen mislukt.')
 }

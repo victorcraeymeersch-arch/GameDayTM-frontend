@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { useSmartPolling } from '@/composables/useSmartPolling'
 import { SUBMISSION_SCORE_PRESETS } from '@/config/gameModules'
 import { getReadableApiError } from '@/services/apiClient'
 import { fetchRoundSubmissions, gradeSubmission } from '@/services/hostApi'
 import type { Round, RoundSubmission } from '@/types/gameday'
 import { formatBuiltInType, formatRelativeTime } from '@/utils/formatters'
+import { computeAutoScoreSuggestions, parseSubmissionMetrics } from '@/utils/minigameScoring'
 
 const props = defineProps<{
   rounds: Round[]
@@ -19,6 +21,9 @@ const selectedRoundId = ref('')
 const submissions = ref<RoundSubmission[]>([])
 const loading = ref(false)
 const savingId = ref<string | null>(null)
+const savingAll = ref(false)
+const liveWatchEnabled = ref(true)
+const duelTarget = ref<number | null>(50)
 
 interface DraftGrade {
   pointsAwarded: number
@@ -50,27 +55,45 @@ function getDraft(sub: RoundSubmission): DraftGrade {
   return created
 }
 
-async function loadSubmissions() {
+async function loadSubmissions(silent = false): Promise<boolean> {
   if (!selectedRoundId.value) {
     submissions.value = []
-    return
+    return true
   }
-  loading.value = true
+  if (!silent) loading.value = true
   try {
     const list = await fetchRoundSubmissions(selectedRoundId.value)
     submissions.value = list
     for (const sub of list) {
-      drafts[sub.id] = {
-        pointsAwarded: sub.pointsAwarded ?? 0,
-        hostNote: sub.hostNote ?? '',
+      if (!drafts[sub.id] || !silent) {
+        drafts[sub.id] = {
+          pointsAwarded: sub.pointsAwarded ?? 0,
+          hostNote: sub.hostNote ?? '',
+        }
       }
     }
+    return true
   } catch (err) {
-    emit('error', err instanceof Error ? err.message : 'Kon inzendingen niet laden.')
+    if (!silent) {
+      emit('error', getReadableApiError(err, 'Kon inzendingen niet laden.'))
+    }
+    return false
   } finally {
     loading.value = false
   }
 }
+
+useSmartPolling(
+  async () => {
+    if (!liveWatchEnabled.value || !selectedRoundId.value) return true
+    return loadSubmissions(true)
+  },
+  {
+    intervalMs: 4000,
+    maxBackoffMs: 20_000,
+    immediate: false,
+  },
+)
 
 watch(
   sortedRounds,
@@ -83,8 +106,27 @@ watch(
 )
 
 watch(selectedRoundId, () => {
-  void loadSubmissions()
+  void loadSubmissions(false)
 })
+
+function applyAutoSuggestions() {
+  if (submissions.value.length === 0) return
+  const suggestions = computeAutoScoreSuggestions(
+    submissions.value,
+    selectedRound.value?.builtInType,
+    duelTarget.value,
+  )
+
+  for (const sub of submissions.value) {
+    const suggestion = suggestions[sub.id]
+    if (suggestion) {
+      drafts[sub.id] = {
+        pointsAwarded: suggestion.suggestedPoints,
+        hostNote: suggestion.suggestedNote,
+      }
+    }
+  }
+}
 
 async function handleSaveGrade(sub: RoundSubmission) {
   const draft = getDraft(sub)
@@ -115,6 +157,29 @@ async function handleSaveGrade(sub: RoundSubmission) {
   }
 }
 
+async function handleSaveAllGrades() {
+  if (submissions.value.length === 0 || savingAll.value) return
+  savingAll.value = true
+  try {
+    await Promise.all(
+      submissions.value.map(async (sub) => {
+        const draft = getDraft(sub)
+        await gradeSubmission({
+          submissionId: sub.id,
+          pointsAwarded: Number(draft.pointsAwarded) || 0,
+          hostNote: draft.hostNote,
+        })
+      }),
+    )
+    await loadSubmissions(false)
+    emit('updated', `Alle ${submissions.value.length} beoordelingen opgeslagen & gepubliceerd!`)
+  } catch (err) {
+    emit('error', getReadableApiError(err, 'Bulk opslaan mislukt.'))
+  } finally {
+    savingAll.value = false
+  }
+}
+
 const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
 </script>
 
@@ -123,7 +188,7 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
     <section class="gd-card gd-card-pad">
       <div class="toolbar">
         <div class="gd-field round-select-field">
-          <label class="gd-label" for="submissions-round">Kies Ronde</label>
+          <label class="gd-label" for="submissions-round">Kies Ronde (Live Meekijken)</label>
           <select id="submissions-round" v-model="selectedRoundId" class="gd-select">
             <option v-if="sortedRounds.length === 0" value="">Geen rondes beschikbaar</option>
             <option v-for="round in sortedRounds" :key="round.id" :value="round.id">
@@ -132,19 +197,69 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
           </select>
         </div>
 
-        <button
-          type="button"
-          class="gd-btn gd-btn-sm"
-          :disabled="!selectedRoundId || loading"
-          @click="loadSubmissions"
-        >
-          {{ loading ? 'Laden...' : 'Ververs Inzendingen' }}
-        </button>
+        <div class="toolbar-actions">
+          <label class="live-watch-toggle">
+            <input v-model="liveWatchEnabled" type="checkbox" />
+            <span class="gd-badge" :class="liveWatchEnabled ? 'gd-badge-emerald' : 'gd-badge-muted'">
+              <span v-if="liveWatchEnabled" class="live-dot" aria-hidden="true" />
+              {{ liveWatchEnabled ? 'Live Meekijken (4s)' : 'Live Meekijken Uit' }}
+            </span>
+          </label>
+
+          <button
+            type="button"
+            class="gd-btn gd-btn-sm"
+            :disabled="!selectedRoundId || loading"
+            @click="loadSubmissions(false)"
+          >
+            {{ loading ? 'Laden...' : 'Ververs Nu' }}
+          </button>
+        </div>
       </div>
 
       <div v-if="selectedRound?.scenarioPrompt" class="scenario-mini">
-        <span class="gd-label">Scenario Prompt:</span>
+        <span class="gd-label">Scenario / Opdracht:</span>
         <p>{{ selectedRound.scenarioPrompt }}</p>
+      </div>
+
+      <!-- Auto-Score Voorstel Bar -->
+      <div v-if="submissions.length > 0" class="autoscore-bar">
+        <div class="autoscore-left">
+          <strong>Automatisch Puntenvoorstel</strong>
+          <span class="autoscore-sub">
+            Bereken ranking (25 / 15 / 10 / 5) op basis van snelheid, stappen of doelgetal en pas eventueel aan.
+          </span>
+        </div>
+
+        <div class="autoscore-right">
+          <div
+            v-if="selectedRound?.builtInType === 'NUMBER_DUEL'"
+            class="duel-target-wrap"
+          >
+            <label class="gd-label" for="duel-target">Doelgetal:</label>
+            <input
+              id="duel-target"
+              v-model.number="duelTarget"
+              type="number"
+              min="1"
+              max="100"
+              class="gd-input mono duel-target-input"
+            />
+          </div>
+
+          <button type="button" class="gd-btn gd-btn-sm gd-btn-lime" @click="applyAutoSuggestions">
+            Bereken Auto-Voorstel
+          </button>
+
+          <button
+            type="button"
+            class="gd-btn gd-btn-sm gd-btn-primary"
+            :disabled="savingAll"
+            @click="handleSaveAllGrades"
+          >
+            {{ savingAll ? 'Opslaan...' : `Keur Alle ${submissions.length} Goed & Sla Op` }}
+          </button>
+        </div>
       </div>
     </section>
 
@@ -169,24 +284,32 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
             <h4>{{ sub.displayName || sub.username || 'Speler' }}</h4>
             <span class="sub-time mono">{{ formatRelativeTime(sub.createdAt) }}</span>
           </div>
-          <span
-            class="gd-badge mono"
-            :class="
-              sub.pointsAwarded !== null && sub.pointsAwarded !== undefined
-                ? 'gd-badge-lime'
-                : 'gd-badge-muted'
-            "
-          >
-            {{
-              sub.pointsAwarded !== null && sub.pointsAwarded !== undefined
-                ? `${sub.pointsAwarded} ptn`
-                : 'Nog onbeoordeeld'
-            }}
-          </span>
+          <div class="sub-head-badges">
+            <span
+              v-if="parseSubmissionMetrics(sub.content, selectedRound?.builtInType).badgeLabel"
+              class="gd-badge gd-badge-emerald mono"
+            >
+              {{ parseSubmissionMetrics(sub.content, selectedRound?.builtInType).badgeLabel }}
+            </span>
+            <span
+              class="gd-badge mono"
+              :class="
+                sub.pointsAwarded !== null && sub.pointsAwarded !== undefined
+                  ? 'gd-badge-lime'
+                  : 'gd-badge-muted'
+              "
+            >
+              {{
+                sub.pointsAwarded !== null && sub.pointsAwarded !== undefined
+                  ? `${sub.pointsAwarded} ptn`
+                  : 'Nog onbeoordeeld'
+              }}
+            </span>
+          </div>
         </div>
 
         <div class="sub-content-box">
-          {{ sub.content }}
+          {{ parseSubmissionMetrics(sub.content, selectedRound?.builtInType).cleanText }}
         </div>
 
         <div class="grade-controls">
@@ -222,7 +345,7 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
                 v-model="getDraft(sub).hostNote"
                 type="text"
                 class="gd-input"
-                placeholder='Bijv. "Overleeft de lavastroom maar struikelt over een kip"'
+                placeholder='Bijv. "Snelste reactietijd!"'
               />
             </div>
           </div>
@@ -230,7 +353,7 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
           <button
             type="button"
             class="gd-btn gd-btn-primary"
-            :disabled="savingId === sub.id"
+            :disabled="savingId === sub.id || savingAll"
             @click="handleSaveGrade(sub)"
           >
             {{ savingId === sub.id ? 'Opslaan...' : 'Beoordeling Opslaan' }}
@@ -260,16 +383,71 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
   flex: 1 1 320px;
 }
 
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.live-watch-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+}
+
 .scenario-mini {
   margin-top: 0.9rem;
   padding: 0.75rem 0.9rem;
   border-radius: var(--radius-sm);
-  background: rgba(11, 19, 16, 0.6);
+  background: #f5fcf8;
   border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
   font-size: 0.9rem;
+}
+
+.autoscore-bar {
+  margin-top: 0.9rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  background: #f7fee7;
+  border: 1px solid #bef264;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.autoscore-left {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.autoscore-sub {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.autoscore-right {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.duel-target-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.duel-target-input {
+  width: 76px;
 }
 
 .empty-box {
@@ -294,7 +472,7 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
 }
 
 .sub-card.is-graded {
-  border-color: rgba(163, 230, 53, 0.35);
+  border-color: var(--accent-primary);
 }
 
 .sub-head {
@@ -302,6 +480,13 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem;
+}
+
+.sub-head-badges {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .sub-time {
@@ -312,12 +497,12 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
 .sub-content-box {
   padding: 0.85rem;
   border-radius: var(--radius-sm);
-  background: rgba(11, 19, 16, 0.72);
+  background: #f5fcf8;
   border: 1px solid var(--border-subtle);
   white-space: pre-wrap;
   font-size: 0.93rem;
   line-height: 1.48;
-  min-height: 78px;
+  min-height: 74px;
 }
 
 .grade-controls {

@@ -1,11 +1,5 @@
 import { getBuiltInModuleConfig } from '@/config/gameModules'
 
-export function formatMonopolyCash(amount: number | undefined | null): string {
-  const num = Number(amount ?? 0)
-  const absFormatted = Math.abs(num).toLocaleString('nl-NL')
-  return num < 0 ? `-€${absFormatted}` : `€${absFormatted}`
-}
-
 export function formatSignedPoints(delta: number | undefined | null): string {
   const num = Number(delta ?? 0)
   if (num > 0) return `+${num}`
@@ -36,6 +30,13 @@ export function formatClockTime(isoString: string | undefined | null): string {
   const date = new Date(isoString)
   if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+export function formatDurationSeconds(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds))
+  const mins = Math.floor(clamped / 60)
+  const secs = clamped % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
 export function formatBuiltInType(builtInType: string | null | undefined): string {

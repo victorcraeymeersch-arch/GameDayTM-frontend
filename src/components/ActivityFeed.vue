@@ -1,21 +1,22 @@
 <script setup lang="ts">
 import { getActivityBadgeStyle } from '@/config/gameModules'
 import type { ActivityItem } from '@/types/gameday'
-import { formatMonopolyCash, formatRelativeTime, formatSignedPoints } from '@/utils/formatters'
+import { formatRelativeTime, formatSignedPoints } from '@/utils/formatters'
 
 defineProps<{
   items: ActivityItem[]
   loading?: boolean
   errorMessage?: string | null
+  flashActive?: boolean
 }>()
 </script>
 
 <template>
-  <section class="gd-card gd-card-pad feed-card">
+  <section class="gd-card gd-card-pad feed-card" :class="{ 'gd-flash-pulse': flashActive }">
     <div class="section-head">
       <div>
         <h2 class="section-title">Live Activity Feed</h2>
-        <p class="section-sub">Recente scores, Monopoly-mutaties & powerups</p>
+        <p class="section-sub">Recente punten, ronde-updates, powerups & sabotages</p>
       </div>
     </div>
 
@@ -64,22 +65,14 @@ defineProps<{
         </p>
 
         <div
-          v-if="(item.deltaPoints !== undefined && item.deltaPoints !== null && item.deltaPoints !== 0) || (item.deltaMonopoly !== undefined && item.deltaMonopoly !== null && item.deltaMonopoly !== 0)"
+          v-if="item.deltaPoints !== undefined && item.deltaPoints !== null && item.deltaPoints !== 0"
           class="feed-deltas"
         >
           <span
-            v-if="item.deltaPoints !== undefined && item.deltaPoints !== null && item.deltaPoints !== 0"
             class="gd-badge mono"
             :class="item.deltaPoints > 0 ? 'gd-badge-lime' : 'gd-badge-danger'"
           >
             {{ formatSignedPoints(item.deltaPoints) }} ptn
-          </span>
-
-          <span
-            v-if="item.deltaMonopoly !== undefined && item.deltaMonopoly !== null && item.deltaMonopoly !== 0"
-            class="gd-badge gd-badge-amber mono"
-          >
-            {{ item.deltaMonopoly > 0 ? '+' : '' }}{{ formatMonopolyCash(item.deltaMonopoly) }}
           </span>
         </div>
       </li>
@@ -113,7 +106,7 @@ defineProps<{
 .skeleton-feed-item {
   padding: 0.85rem 0.95rem;
   border-radius: var(--radius-md);
-  background: rgba(11, 19, 16, 0.55);
+  background: var(--bg-main);
   border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -156,8 +149,9 @@ defineProps<{
 }
 
 .empty-error {
-  border-color: rgba(245, 158, 11, 0.4);
-  color: #fde68a;
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
 }
 
 .feed-list {
@@ -167,7 +161,7 @@ defineProps<{
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
-  max-height: 640px;
+  max-height: 620px;
   overflow-y: auto;
   padding-right: 0.2rem;
 }
@@ -175,28 +169,24 @@ defineProps<{
 .feed-item {
   padding: 0.82rem 0.95rem;
   border-radius: var(--radius-md);
-  background: rgba(11, 19, 16, 0.55);
+  background: #fafdfb;
   border: 1px solid var(--border-subtle);
-  border-left-width: 3px;
+  border-left-width: 4px;
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
 }
 
 .feed-item.tone-sabotage {
-  background: rgba(245, 158, 11, 0.09);
-  border-color: rgba(245, 158, 11, 0.35);
+  background: #fffbeb;
+  border-color: #fde68a;
   border-left-color: var(--accent-amber);
 }
 
 .feed-item.tone-powerup {
-  background: rgba(163, 230, 53, 0.08);
-  border-color: rgba(163, 230, 53, 0.3);
+  background: #f7fee7;
+  border-color: #d9f99d;
   border-left-color: var(--accent-lime);
-}
-
-.feed-item.tone-monopoly {
-  border-left-color: var(--accent-amber);
 }
 
 .feed-item.tone-round {
@@ -204,7 +194,7 @@ defineProps<{
 }
 
 .feed-item.tone-default {
-  border-left-color: var(--border-strong);
+  border-left-color: var(--accent-emerald);
 }
 
 .feed-item-top {
@@ -240,7 +230,7 @@ defineProps<{
 }
 
 .feed-player {
-  color: #fff;
+  color: var(--text-primary);
 }
 
 .feed-deltas {
