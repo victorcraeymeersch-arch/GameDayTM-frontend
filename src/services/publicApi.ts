@@ -1,5 +1,6 @@
 import { DEFAULT_HOST_SOCIALS, TWITCH_CHANNEL_URL, YOUTUBE_CHANNEL_URL } from '@/config/gameModules'
 import { ApiError, apiRequest } from '@/services/apiClient'
+import { reportError } from '@/services/errorStore'
 import type {
   ActivityItem,
   LeaderboardPlayer,
@@ -13,7 +14,7 @@ import type {
   StreamChannelStatus,
   StreamStatusResponse,
 } from '@/types/gameday'
-import { computeRoundDurationSeconds } from '@/utils/formatters'
+import { computeRoundDurationSeconds, resolvePointsValue } from '@/utils/formatters'
 
 type RawOverview = Partial<PublicOverviewResponse> & {
   players?: LeaderboardPlayer[]
@@ -72,14 +73,23 @@ export function normalizeRound(rawRound: Round | null | undefined): Round | null
   const multiplier = rawRound.pointsMultiplier ?? rawRound.multiplier ?? null
   const gameUrl = rawRound.gameUrl ?? rawRound.externalUrl ?? null
   const participants: RoundParticipant[] = Array.isArray(rawRound.participants)
-    ? rawRound.participants
+    ? rawRound.participants.map((p) => ({
+        ...p,
+        pointsAwarded:
+          p.pointsAwarded !== undefined && p.pointsAwarded !== null
+            ? resolvePointsValue(p.pointsAwarded, 0)
+            : null,
+      }))
     : []
   const participantIds: string[] = Array.isArray(rawRound.participantIds)
     ? rawRound.participantIds
     : participants.map((p) => p.id)
 
   const playerScores: RoundPlayerScore[] = Array.isArray(rawRound.playerScores)
-    ? rawRound.playerScores
+    ? rawRound.playerScores.map((s) => ({
+        ...s,
+        points: resolvePointsValue(s, 0),
+      }))
     : []
 
   const computedDuration = computeRoundDurationSeconds(
@@ -132,18 +142,28 @@ function assignPlayerNumbers(players: LeaderboardPlayer[]): Map<string, number> 
   return map
 }
 
-function normalizeLeaderboard(players: unknown): LeaderboardPlayer[] {
+export function normalizeLeaderboard(players: unknown): LeaderboardPlayer[] {
   if (!Array.isArray(players)) return []
   const typed = (players as LeaderboardPlayer[]).filter((p) => p && p.role !== 'HOST')
   const numberMap = assignPlayerNumbers(typed)
 
-  const sorted = [...typed].sort((a, b) => Number(b?.points ?? 0) - Number(a?.points ?? 0))
+  const withPoints = typed.map((player) => ({
+    player,
+    points: resolvePointsValue(player, 0),
+    playerNumber: numberMap.get(player.id) ?? player.playerNumber ?? 9999,
+  }))
 
-  return sorted.map((player, index) => ({
+  withPoints.sort((a, b) => {
+    if (b.points !== a.points) return b.points - a.points
+    if (a.playerNumber !== b.playerNumber) return a.playerNumber - b.playerNumber
+    return (a.player.displayName ?? '').localeCompare(b.player.displayName ?? '')
+  })
+
+  return withPoints.map(({ player, points, playerNumber }, index) => ({
     ...player,
-    playerNumber: numberMap.get(player.id) ?? index + 1,
-    rank: player?.rank && player.rank > 0 ? player.rank : index + 1,
-    points: Number(player?.points ?? 0),
+    playerNumber,
+    rank: index + 1,
+    points,
     age: player?.age !== undefined && player?.age !== null ? Number(player.age) : null,
     bio: player?.bio ?? null,
     socials: player?.socials ?? null,
@@ -352,6 +372,7 @@ export async function fetchPublicPlayerProfile(
         auth: false,
         timeoutMs: 10_000,
         trackHealth: false,
+        logError: false,
       })
       if (raw?.player) {
         const normalizedPlayer = normalizeLeaderboard([raw.player])[0] ?? raw.player
@@ -364,6 +385,13 @@ export async function fetchPublicPlayerProfile(
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markPublicUnsupported(url)
+      } else {
+        reportError(err, {
+          category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+          context: 'Spelerdetails ophalen',
+          endpoint: url,
+          showBanner: false,
+        })
       }
     }
   }
@@ -405,6 +433,7 @@ export async function fetchStreamStatus(): Promise<StreamStatusResponse> {
         auth: false,
         timeoutMs: 10_000,
         trackHealth: false,
+        logError: false,
       })
 
       if (raw) {
@@ -430,6 +459,12 @@ export async function fetchStreamStatus(): Promise<StreamStatusResponse> {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markPublicUnsupported('/api/public/stream')
       } else {
+        reportError(err, {
+          category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+          context: 'Streamstatus ophalen',
+          endpoint: '/api/public/stream',
+          showBanner: false,
+        })
         throw err
       }
     }
@@ -456,6 +491,7 @@ export async function sendStreamHeartbeat(): Promise<number | null> {
         auth: false,
         timeoutMs: 8_000,
         trackHealth: false,
+        logError: false,
         body: {
           viewerId: getViewerSessionId(),
           page: '/livestream',
@@ -469,6 +505,13 @@ export async function sendStreamHeartbeat(): Promise<number | null> {
     if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
       heartbeatEndpointUnavailable = true
       markPublicUnsupported('/api/public/stream/heartbeat')
+    } else {
+      reportError(err, {
+        category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+        context: 'Live kijkers-heartbeat',
+        endpoint: '/api/public/stream/heartbeat',
+        showBanner: false,
+      })
     }
     return null
   }

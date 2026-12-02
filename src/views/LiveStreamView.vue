@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
 import { useSmartPolling } from '@/composables/useSmartPolling'
@@ -10,7 +10,8 @@ import {
   YOUTUBE_CHANNEL_ID,
   YOUTUBE_CHANNEL_URL,
 } from '@/config/gameModules'
-import { getReadableApiError } from '@/services/apiClient'
+import { ApiError, getReadableApiError } from '@/services/apiClient'
+import { reportError } from '@/services/errorStore'
 import {
   fetchPublicOverview,
   fetchStreamStatus,
@@ -31,6 +32,10 @@ const viewerCount = ref<number>(0)
 const selectedPastStreamId = ref<string>('')
 const loading = ref(true)
 const errorMessage = ref<string | null>(null)
+const leaderboardError = ref<string | null>(null)
+
+const embedFailures = reactive<Record<string, string>>({})
+const showOfflineTwitchPreview = ref(false)
 
 let heartbeatTimerId: number | null = null
 
@@ -41,6 +46,73 @@ const currentHostname = computed(() => {
   return window.location.hostname
 })
 
+function isTwitchParentSupported(hostname: string): boolean {
+  const clean = hostname.trim().toLowerCase()
+  if (!clean) return false
+  if (clean === 'localhost' || clean === '127.0.0.1') return true
+  // Twitch embeds accepteren geen ruwe IP-adressen (behalve 127.0.0.1)
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(clean)) return false
+  return clean.includes('.')
+}
+
+const twitchParentAllowed = computed(() => isTwitchParentSupported(currentHostname.value))
+
+function markEmbedFailure(key: string, platformLabel: string, message: string, url?: string | null) {
+  if (embedFailures[key] === message) return
+  embedFailures[key] = message
+  reportError(new Error(message), {
+    category: 'EMBED',
+    context: `${platformLabel}-speler`,
+    endpoint: url ?? undefined,
+    showBanner: false,
+  })
+}
+
+function clearEmbedFailure(key: string) {
+  delete embedFailures[key]
+}
+
+function handleIframeError(key: string, platformLabel: string, url?: string | null) {
+  markEmbedFailure(
+    key,
+    platformLabel,
+    `De ${platformLabel}-speler kon niet worden geladen (bijv. stream offline, geen VOD of geblokkeerde embed).`,
+    url,
+  )
+}
+
+function handlePlayerPostMessage(event: MessageEvent) {
+  const origin = event.origin?.toLowerCase() ?? ''
+  if (!origin.includes('twitch.tv') && !origin.includes('youtube.com') && !origin.includes('youtu.be')) {
+    return
+  }
+
+  let payload: Record<string, unknown> | null = null
+  if (typeof event.data === 'string') {
+    try {
+      const parsed = JSON.parse(event.data) as unknown
+      if (parsed && typeof parsed === 'object') payload = parsed as Record<string, unknown>
+    } catch {
+      return
+    }
+  } else if (event.data && typeof event.data === 'object') {
+    payload = event.data as Record<string, unknown>
+  }
+
+  if (!payload) return
+  const evtName = String(payload.eventName ?? payload.event ?? '').toLowerCase()
+  if (evtName === 'error' || evtName === 'onerror') {
+    const platformLabel = origin.includes('twitch.tv') ? 'Twitch' : 'YouTube'
+    const key = origin.includes('twitch.tv') ? 'live:TWITCH' : 'live:YOUTUBE'
+    markEmbedFailure(
+      key,
+      platformLabel,
+      `${platformLabel}-speler meldde een afspeelfout of geen actieve stream.`,
+      origin,
+    )
+  }
+}
+
 async function pingHeartbeat() {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
   const count = await sendStreamHeartbeat()
@@ -50,49 +122,71 @@ async function pingHeartbeat() {
 }
 
 async function loadStreamPage(): Promise<boolean> {
-  try {
-    const [status, overview] = await Promise.all([
-      fetchStreamStatus(),
-      fetchPublicOverview().catch(() => null),
-    ])
+  const [statusRes, overviewRes] = await Promise.allSettled([
+    fetchStreamStatus(),
+    fetchPublicOverview(),
+  ])
 
+  let streamOk = false
+  let overviewOk = false
+
+  if (statusRes.status === 'fulfilled') {
+    streamOk = true
+    const status = statusRes.value
     streamStatus.value = status
-    if (status.viewerCount > 0 || overview?.viewerCount) {
-      viewerCount.value = Math.max(
-        viewerCount.value,
-        status.viewerCount,
-        Number(overview?.viewerCount ?? 0),
-      )
+    if (status.viewerCount > 0) {
+      viewerCount.value = Math.max(viewerCount.value, status.viewerCount)
     }
-
-    if (overview) {
-      leaderboard.value = overview.leaderboard
-    }
-
-    if (
-      !selectedPastStreamId.value &&
-      (status.latestStream?.id || status.pastStreams[0]?.id)
-    ) {
+    if (!selectedPastStreamId.value && (status.latestStream?.id || status.pastStreams[0]?.id)) {
       selectedPastStreamId.value = status.latestStream?.id ?? status.pastStreams[0]?.id ?? ''
     }
-
     errorMessage.value = null
-    return true
-  } catch (err) {
-    errorMessage.value = getReadableApiError(err, 'Kon livestream-status niet laden.')
-    return false
-  } finally {
-    loading.value = false
+  } else {
+    const err = statusRes.reason
+    if (!(err instanceof ApiError && err.isSessionExpired)) {
+      reportError(err, {
+        category: 'API',
+        context: 'Livestream-status ophalen',
+        endpoint: '/api/public/stream',
+        showBanner: false,
+      })
+      errorMessage.value = getReadableApiError(err, 'Kon livestream-status niet laden.')
+    }
   }
+
+  if (overviewRes.status === 'fulfilled') {
+    overviewOk = true
+    const overview = overviewRes.value
+    leaderboard.value = overview.leaderboard
+    if (overview.viewerCount) {
+      viewerCount.value = Math.max(viewerCount.value, Number(overview.viewerCount ?? 0))
+    }
+    leaderboardError.value = null
+  } else {
+    const err = overviewRes.reason
+    if (!(err instanceof ApiError && err.isSessionExpired)) {
+      reportError(err, {
+        category: 'API',
+        context: 'Mini Leaderboard ophalen op LiveStream',
+        endpoint: '/api/public/overview',
+        showBanner: false,
+      })
+      leaderboardError.value = getReadableApiError(err, 'Kon actuele puntenstand niet ophalen.')
+    }
+  }
+
+  loading.value = false
+  return streamOk || overviewOk
 }
 
 const { isRunning, triggerNow } = useSmartPolling(loadStreamPage, {
-  intervalMs: 12_000,
-  maxBackoffMs: 36_000,
+  intervalMs: 6_000,
+  maxBackoffMs: 28_000,
   immediate: true,
 })
 
 onMounted(() => {
+  window.addEventListener('message', handlePlayerPostMessage)
   void pingHeartbeat()
   heartbeatTimerId = window.setInterval(() => {
     void pingHeartbeat()
@@ -100,6 +194,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('message', handlePlayerPostMessage)
   if (heartbeatTimerId !== null) window.clearInterval(heartbeatTimerId)
 })
 
@@ -148,11 +243,12 @@ const selectedReplay = computed<PastStreamItem | null>(() => {
   )
 })
 
-function buildLiveEmbedUrl(channel: StreamChannelStatus): string {
+function buildLiveEmbedUrl(channel: StreamChannelStatus): string | null {
   const safeExplicit = sanitizeSafeUrl(channel.embedUrl)
   if (safeExplicit) return safeExplicit
 
   if (channel.platform === 'TWITCH') {
+    if (!twitchParentAllowed.value) return null
     return `https://player.twitch.tv/?channel=${encodeURIComponent(TWITCH_CHANNEL_NAME)}&parent=${encodeURIComponent(currentHostname.value)}&muted=false`
   }
 
@@ -170,10 +266,16 @@ function buildReplayEmbedUrl(item: PastStreamItem): string | null {
     return `https://www.youtube.com/embed/${encodeURIComponent(item.videoId)}`
   }
   if (item.platform === 'TWITCH' && item.videoId) {
+    if (!twitchParentAllowed.value) return null
     return `https://player.twitch.tv/?video=${encodeURIComponent(item.videoId)}&parent=${encodeURIComponent(currentHostname.value)}`
   }
   return null
 }
+
+const offlineTwitchEmbedUrl = computed(() => {
+  if (!twitchParentAllowed.value) return null
+  return `https://player.twitch.tv/?channel=${encodeURIComponent(TWITCH_CHANNEL_NAME)}&parent=${encodeURIComponent(currentHostname.value)}&muted=true`
+})
 
 const hostSocialBadges = computed(() =>
   formatSocialBadges(streamStatus.value?.hostSocials ?? DEFAULT_HOST_SOCIALS),
@@ -188,6 +290,7 @@ const miniLeaderboard = computed(() => leaderboard.value.slice(0, 8))
       :retrying="isRunning"
       :error-message="errorMessage"
       @retry="triggerNow"
+      @dismiss="errorMessage = null"
     />
 
     <!-- Bovenste Status- & Kanaalbalk -->
@@ -270,7 +373,7 @@ const miniLeaderboard = computed(() => leaderboard.value.slice(0, 8))
                   {{ ch.label }}
                 </span>
                 <a
-                  :href="ch.url"
+                  :href="sanitizeSafeUrl(ch.url) || (ch.platform === 'TWITCH' ? TWITCH_CHANNEL_URL : YOUTUBE_CHANNEL_URL)"
                   target="_blank"
                   rel="noopener noreferrer"
                   class="gd-btn gd-btn-sm"
@@ -278,13 +381,46 @@ const miniLeaderboard = computed(() => leaderboard.value.slice(0, 8))
                   Open Nu Live ↗
                 </a>
               </div>
-              <div class="ratio-16x9">
+
+              <div
+                v-if="buildLiveEmbedUrl(ch) && !embedFailures[`live:${ch.platform}`]"
+                class="ratio-16x9"
+              >
                 <iframe
-                  :src="buildLiveEmbedUrl(ch)"
+                  :src="buildLiveEmbedUrl(ch)!"
                   :title="ch.label"
                   allowfullscreen
                   allow="autoplay; encrypted-media; picture-in-picture"
+                  @error="handleIframeError(`live:${ch.platform}`, ch.platform === 'TWITCH' ? 'Twitch' : 'YouTube', ch.url)"
                 />
+              </div>
+
+              <div v-else class="embed-fallback-card">
+                <strong>{{ ch.label }} kon niet ingesloten laden</strong>
+                <p class="offline-note">
+                  {{
+                    embedFailures[`live:${ch.platform}`] ||
+                    'Dit domein of browserblokkering verhindert de ingesloten speler. Open het kanaal direct in een nieuw tabblad.'
+                  }}
+                </p>
+                <div class="fallback-actions">
+                  <a
+                    :href="sanitizeSafeUrl(ch.url) || (ch.platform === 'TWITCH' ? TWITCH_CHANNEL_URL : YOUTUBE_CHANNEL_URL)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="gd-btn gd-btn-sm gd-btn-primary"
+                  >
+                    Open {{ ch.platform }} Kanaal ↗
+                  </a>
+                  <button
+                    v-if="buildLiveEmbedUrl(ch)"
+                    type="button"
+                    class="gd-btn gd-btn-sm"
+                    @click="clearEmbedFailure(`live:${ch.platform}`)"
+                  >
+                    Speler Opnieuw Laden
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -296,7 +432,7 @@ const miniLeaderboard = computed(() => leaderboard.value.slice(0, 8))
             <div>
               <h2>Laatste Stream &amp; Archief</h2>
               <p class="stage-sub">
-                Er is momenteel geen actieve livestream. Bekijk hieronder automatisch de laatste stream of kies een eerdere uitzending.
+                Er is momenteel geen actieve livestream. Bekijk hieronder de laatste uitzending of ga rechtstreeks naar het kanaal.
               </p>
             </div>
 
@@ -326,7 +462,7 @@ const miniLeaderboard = computed(() => leaderboard.value.slice(0, 8))
                 </span>
               </div>
               <a
-                :href="sanitizeSafeUrl(selectedReplay.url) || YOUTUBE_CHANNEL_URL"
+                :href="sanitizeSafeUrl(selectedReplay.url) || (selectedReplay.platform === 'TWITCH' ? TWITCH_CHANNEL_URL : YOUTUBE_CHANNEL_URL)"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="gd-btn gd-btn-sm"
@@ -335,34 +471,107 @@ const miniLeaderboard = computed(() => leaderboard.value.slice(0, 8))
               </a>
             </div>
 
-            <div v-if="buildReplayEmbedUrl(selectedReplay)" class="ratio-16x9">
+            <div
+              v-if="buildReplayEmbedUrl(selectedReplay) && !embedFailures[`replay:${selectedReplay.id}`]"
+              class="ratio-16x9"
+            >
               <iframe
                 :src="buildReplayEmbedUrl(selectedReplay)!"
                 :title="selectedReplay.title"
                 allowfullscreen
                 allow="autoplay; encrypted-media; picture-in-picture"
+                @error="handleIframeError(`replay:${selectedReplay.id}`, selectedReplay.platform, selectedReplay.url)"
               />
             </div>
 
-            <div v-else class="offline-fallback">
-              <p>Klik hierboven om deze eerdere stream direct te openen.</p>
+            <div v-else class="embed-fallback-card">
+              <strong>Herhaling niet beschikbaar in ingesloten speler</strong>
+              <p class="offline-note">
+                {{
+                  embedFailures[`replay:${selectedReplay.id}`] ||
+                  'Deze eerdere uitzending heeft geen embed-ID of is offline gezet. Open hem rechtstreeks via de knop hieronder.'
+                }}
+              </p>
+              <div class="fallback-actions">
+                <a
+                  :href="sanitizeSafeUrl(selectedReplay.url) || (selectedReplay.platform === 'TWITCH' ? TWITCH_CHANNEL_URL : YOUTUBE_CHANNEL_URL)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="gd-btn gd-btn-sm gd-btn-primary"
+                >
+                  Open op {{ selectedReplay.platform }} ↗
+                </a>
+                <button
+                  v-if="buildReplayEmbedUrl(selectedReplay)"
+                  type="button"
+                  class="gd-btn gd-btn-sm"
+                  @click="clearEmbedFailure(`replay:${selectedReplay.id}`)"
+                >
+                  Speler Opnieuw Laden
+                </button>
+              </div>
             </div>
           </div>
 
           <div v-else class="offline-fallback">
-            <div class="ratio-16x9 fallback-channel-frame">
+            <div class="embed-fallback-card">
+              <span class="gd-badge gd-badge-muted">Stream Offline • Geen VOD gevonden</span>
+              <strong>Er is nog geen opgeslagen herhaling beschikbaar</strong>
+              <p class="offline-note">
+                Zodra er een live-uitzending start of een VOD in het archief staat verschijnt de videospeler hier automatisch.
+                Volg intussen de kanalen direct:
+              </p>
+              <div class="fallback-actions">
+                <a
+                  :href="TWITCH_CHANNEL_URL"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="gd-btn gd-btn-sm gd-btn-primary"
+                >
+                  Ga naar Twitch (vicsoffyt) ↗
+                </a>
+                <a
+                  :href="YOUTUBE_CHANNEL_URL"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="gd-btn gd-btn-sm"
+                >
+                  Ga naar YouTube Kanaal ↗
+                </a>
+                <button
+                  v-if="offlineTwitchEmbedUrl"
+                  type="button"
+                  class="gd-btn gd-btn-sm gd-btn-ghost"
+                  @click="showOfflineTwitchPreview = !showOfflineTwitchPreview"
+                >
+                  {{ showOfflineTwitchPreview ? 'Verberg Twitch-speler' : 'Toon Twitch-kanaalspeler toch' }}
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="showOfflineTwitchPreview && offlineTwitchEmbedUrl && !embedFailures['offline:TWITCH']"
+              class="ratio-16x9 fallback-channel-frame"
+            >
               <iframe
-                :src="`https://player.twitch.tv/?channel=${encodeURIComponent(TWITCH_CHANNEL_NAME)}&parent=${encodeURIComponent(currentHostname)}&muted=true`"
+                :src="offlineTwitchEmbedUrl"
                 title="Twitch kanaal speler"
                 allowfullscreen
+                @error="handleIframeError('offline:TWITCH', 'Twitch', TWITCH_CHANNEL_URL)"
               />
             </div>
-            <p class="offline-note">
-              Zodra de backend eerdere streams (VODs) doorgeeft verschijnen ze automatisch in het keuzemenu. Je kunt altijd direct naar
-              <a :href="YOUTUBE_CHANNEL_URL" target="_blank" rel="noopener noreferrer" class="text-link">YouTube</a>
-              of
-              <a :href="TWITCH_CHANNEL_URL" target="_blank" rel="noopener noreferrer" class="text-link">Twitch</a>.
-            </p>
+
+            <div v-else-if="showOfflineTwitchPreview && embedFailures['offline:TWITCH']" class="gd-alert gd-alert-amber">
+              <span>{{ embedFailures['offline:TWITCH'] }}</span>
+              <a
+                :href="TWITCH_CHANNEL_URL"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="gd-btn gd-btn-sm"
+              >
+                Open Twitch ↗
+              </a>
+            </div>
           </div>
         </template>
 
@@ -400,24 +609,40 @@ const miniLeaderboard = computed(() => leaderboard.value.slice(0, 8))
           <div v-for="i in 5" :key="i" class="gd-skeleton skeleton-item" />
         </div>
 
+        <div v-else-if="leaderboardError && miniLeaderboard.length === 0" class="gd-alert gd-alert-amber mini-error">
+          <div>
+            <strong>Stand tijdelijk niet geladen</strong>
+            <p class="mini-error-sub">{{ leaderboardError }}</p>
+          </div>
+          <button type="button" class="gd-btn gd-btn-sm" :disabled="isRunning" @click="triggerNow">
+            Opnieuw
+          </button>
+        </div>
+
         <div v-else-if="miniLeaderboard.length === 0" class="empty-mini">
           Nog geen punten geregistreerd.
         </div>
 
-        <ul v-else class="mini-list">
-          <li
-            v-for="player in miniLeaderboard"
-            :key="player.id"
-            class="mini-row"
-            :class="{ 'is-top': player.rank <= 3 }"
-          >
-            <div class="mini-left">
-              <span class="mini-rank mono">#{{ player.rank }}</span>
-              <span class="mini-name">{{ player.displayName }}</span>
-            </div>
-            <span class="mini-pts mono">{{ player.points }} pt</span>
-          </li>
-        </ul>
+        <template v-else>
+          <div v-if="leaderboardError" class="gd-alert gd-alert-amber mini-error">
+            <span>{{ leaderboardError }} (laatste bekende stand getoond)</span>
+          </div>
+
+          <ul class="mini-list">
+            <li
+              v-for="player in miniLeaderboard"
+              :key="player.id"
+              class="mini-row"
+              :class="{ 'is-top': player.rank <= 3 }"
+            >
+              <div class="mini-left">
+                <span class="mini-rank mono">#{{ player.rank }}</span>
+                <span class="mini-name">{{ player.displayName }}</span>
+              </div>
+              <span class="mini-pts mono">{{ player.points }} pt</span>
+            </li>
+          </ul>
+        </template>
       </aside>
     </div>
   </main>
@@ -570,9 +795,42 @@ const miniLeaderboard = computed(() => leaderboard.value.slice(0, 8))
   gap: 0.75rem;
 }
 
+.embed-fallback-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 1.25rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px dashed var(--border-strong);
+}
+
+.fallback-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
 .offline-note {
   font-size: 0.86rem;
   color: var(--text-secondary);
+}
+
+.mini-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+}
+
+.mini-error-sub {
+  font-size: 0.8rem;
+  opacity: 0.9;
+  margin-top: 0.15rem;
 }
 
 .text-link {

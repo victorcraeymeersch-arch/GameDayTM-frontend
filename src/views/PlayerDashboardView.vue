@@ -7,6 +7,7 @@ import RoundTimerBadge from '@/components/RoundTimerBadge.vue'
 import { useSmartPolling } from '@/composables/useSmartPolling'
 import { getRoundCategoryConfig } from '@/config/gameModules'
 import { ApiError, getReadableApiError } from '@/services/apiClient'
+import { reportError } from '@/services/errorStore'
 import { fetchPlayerDashboard } from '@/services/playerApi'
 import { useSession } from '@/services/session'
 import type { PlayerDashboardData } from '@/types/gameday'
@@ -14,6 +15,7 @@ import {
   formatDurationReadable,
   formatMissionStatus,
   formatSignedPoints,
+  resolvePointsValue,
 } from '@/utils/formatters'
 import { sanitizeSafeUrl } from '@/utils/urlSafety'
 
@@ -47,7 +49,19 @@ const { isRunning, triggerNow } = useSmartPolling(loadDashboard, {
   immediate: true,
 })
 
-const player = computed(() => dashboard.value?.player)
+const player = computed(() => {
+  const rawPlayer = dashboard.value?.player
+  if (!rawPlayer) return undefined
+  const standingMatch = dashboard.value?.standings.find((s) => s.id === rawPlayer.id)
+  return {
+    ...rawPlayer,
+    points: resolvePointsValue(rawPlayer, standingMatch?.points ?? 0),
+    rank:
+      standingMatch?.rank && standingMatch.rank > 0
+        ? standingMatch.rank
+        : rawPlayer.rank,
+  }
+})
 const activeRound = computed(() => dashboard.value?.activeRound ?? null)
 const safeGameUrl = computed(() =>
   sanitizeSafeUrl(activeRound.value?.gameUrl ?? activeRound.value?.externalUrl),
@@ -84,8 +98,13 @@ async function copyText(text: string | null | undefined, kind: 'roomCode' | 'lob
     copyTimerId = window.setTimeout(() => {
       copiedField.value = null
     }, 2000)
-  } catch {
-    // ignore clipboard block
+  } catch (err) {
+    reportError(err, {
+      category: 'UI',
+      context: 'Code of link kopiëren naar klembord',
+      showBanner: false,
+    })
+    errorMessage.value = 'Kon niet automatisch kopiëren. Kopieer de tekst handmatig.'
   }
 }
 
@@ -100,6 +119,7 @@ onUnmounted(() => {
       :retrying="isRunning"
       :error-message="errorMessage"
       @retry="triggerNow"
+      @dismiss="errorMessage = null"
     />
 
     <!-- Hero Kaart: Naam, Rank, Punten -->

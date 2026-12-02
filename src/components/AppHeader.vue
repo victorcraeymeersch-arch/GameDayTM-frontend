@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useTheme } from '@/composables/useTheme'
+import { useErrorStore } from '@/services/errorStore'
 import { useSession } from '@/services/session'
 
 const router = useRouter()
@@ -16,6 +17,7 @@ const {
   clearExpiredNotice,
 } = useSession()
 
+const { errorCount, openErrorPanel } = useErrorStore()
 const { isDark, toggleLightDark } = useTheme()
 const mobileMenuOpen = ref(false)
 
@@ -30,6 +32,11 @@ function handleLogout() {
   mobileMenuOpen.value = false
   logout()
   void router.push('/login')
+}
+
+function handleOpenErrorLog() {
+  mobileMenuOpen.value = false
+  openErrorPanel()
 }
 </script>
 
@@ -80,6 +87,18 @@ function handleLogout() {
       </div>
 
       <div class="gd-header-actions">
+        <button
+          v-if="errorCount > 0"
+          type="button"
+          class="gd-btn gd-btn-sm gd-btn-danger error-log-btn"
+          :title="`Bekijk ${errorCount} geregistreerd(e) probleem/problemen`"
+          @click="handleOpenErrorLog"
+        >
+          <span aria-hidden="true">⚠️</span>
+          <span class="error-btn-text">Problemen</span>
+          <span class="mono">({{ errorCount }})</span>
+        </button>
+
         <button
           type="button"
           class="gd-btn gd-btn-sm theme-toggle-btn"
@@ -165,6 +184,15 @@ function handleLogout() {
             <span>⚙️ Settings</span>
           </RouterLink>
         </nav>
+
+        <button
+          v-if="errorCount > 0"
+          type="button"
+          class="gd-btn gd-btn-sm gd-btn-danger"
+          @click="handleOpenErrorLog"
+        >
+          ⚠️ Foutlog / Problemen ({{ errorCount }}) bekijken
+        </button>
 
         <div v-if="isAuthenticated && user" class="mobile-session-box">
           <div class="mobile-session-info">
@@ -423,7 +451,8 @@ function handleLogout() {
 }
 
 @media (max-width: 460px) {
-  .theme-label {
+  .theme-label,
+  .error-btn-text {
     display: none;
   }
 }

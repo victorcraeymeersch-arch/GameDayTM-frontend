@@ -1,5 +1,7 @@
 import { DEFAULT_GAME_TEMPLATES } from '@/config/gameModules'
 import { ApiError, apiRequest } from '@/services/apiClient'
+import { notifyDataUpdated } from '@/services/dataSync'
+import { reportError } from '@/services/errorStore'
 import { fetchPublicOverview, normalizeRound } from '@/services/publicApi'
 import type {
   ActivityItem,
@@ -15,6 +17,7 @@ import type {
   UpsertRoundPayload,
   UpsertTemplatePayload,
 } from '@/types/gameday'
+import { resolvePointsValue } from '@/utils/formatters'
 
 const UNSUPPORTED_CACHE_KEY = 'gameday_unsupported_host_routes_v1'
 const LOCAL_TEMPLATES_KEY = 'gameday_host_templates_v1'
@@ -71,7 +74,7 @@ function writeLocalTemplates(list: GameTemplate[]): void {
 }
 
 export async function adjustPlayerPoints(payload: AdjustPointsPayload): Promise<unknown> {
-  return apiRequest('/api/host/points', {
+  const res = await apiRequest('/api/host/points', {
     method: 'POST',
     auth: true,
     body: {
@@ -83,6 +86,8 @@ export async function adjustPlayerPoints(payload: AdjustPointsPayload): Promise<
       roundId: payload.roundId ?? undefined,
     },
   })
+  notifyDataUpdated('host:points')
+  return res
 }
 
 /**
@@ -104,6 +109,7 @@ export async function awardRoundPointsBatch(
       roundId,
     })
   }
+  notifyDataUpdated('host:round-points')
 }
 
 /**
@@ -120,14 +126,23 @@ export async function undoHostActivity(activityId?: string): Promise<unknown> {
     const specificUrl = `/api/host/activities/${encodeURIComponent(activityId)}/undo`
     if (!unsupportedHostEndpoints.has(specificUrl)) {
       try {
-        return await apiRequest(specificUrl, {
+        const res = await apiRequest(specificUrl, {
           method: 'POST',
           auth: true,
+          logError: false,
         })
+        notifyDataUpdated('host:undo')
+        return res
       } catch (err) {
         if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
           markUnsupported(specificUrl)
         } else {
+          reportError(err, {
+            category: 'API',
+            context: 'Actie ongedaan maken',
+            endpoint: specificUrl,
+            showBanner: false,
+          })
           throw err
         }
       }
@@ -157,9 +172,11 @@ export async function undoHostActivity(activityId?: string): Promise<unknown> {
       const res = await apiRequest(candidate.path, {
         method: candidate.method,
         auth: true,
+        logError: false,
         body: activityId ? { activityId } : {},
       })
       preferredUndoRouteIndex = idx
+      notifyDataUpdated('host:undo')
       return res
     } catch (err) {
       lastError = err
@@ -167,13 +184,27 @@ export async function undoHostActivity(activityId?: string): Promise<unknown> {
         markUnsupported(`${candidate.method}:${candidate.path}`)
         continue
       }
+      reportError(err, {
+        category: 'API',
+        context: 'Actie ongedaan maken',
+        endpoint: candidate.path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error('Undo-actie wordt niet ondersteund door deze backend-versie.')
+  const finalErr =
+    lastError instanceof Error
+      ? lastError
+      : new Error('Undo-actie wordt niet ondersteund door deze backend-versie.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Actie ongedaan maken',
+    endpoint: '/api/host/undo',
+    showBanner: false,
+  })
+  throw finalErr
 }
 
 export async function fetchHostRounds(): Promise<Round[]> {
@@ -209,6 +240,7 @@ export async function createHostRound(payload: UpsertRoundPayload): Promise<Roun
       multiplier,
     },
   })
+  notifyDataUpdated('host:round-create')
   return normalizeRound(raw) as Round
 }
 
@@ -242,14 +274,17 @@ export async function updateHostRound(
       ...(multiplier !== undefined ? { pointsMultiplier: multiplier, multiplier } : {}),
     },
   })
+  notifyDataUpdated('host:round-update')
   return normalizeRound(raw) as Round
 }
 
 export async function finishHostRound(roundId: string): Promise<Round> {
-  return updateHostRound(roundId, {
+  const res = await updateHostRound(roundId, {
     status: 'FINISHED',
     endedAt: new Date().toISOString(),
   })
+  notifyDataUpdated('host:round-finish')
+  return res
 }
 
 /* ==================== Templates Database (met session-cached backend check) ==================== */
@@ -263,6 +298,7 @@ export async function fetchGameTemplates(): Promise<GameTemplate[]> {
           method: 'GET',
           auth: true,
           trackHealth: false,
+          logError: false,
         },
       )
       if (res) {
@@ -273,6 +309,13 @@ export async function fetchGameTemplates(): Promise<GameTemplate[]> {
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markUnsupported('/api/host/templates')
+      } else {
+        reportError(err, {
+          category: 'API',
+          context: 'Game-templates ophalen (lokale fallback gebruikt)',
+          endpoint: '/api/host/templates',
+          showBanner: false,
+        })
       }
     }
   }
@@ -286,6 +329,7 @@ export async function createGameTemplate(payload: UpsertTemplatePayload): Promis
         method: 'POST',
         auth: true,
         trackHealth: false,
+        logError: false,
         body: payload,
       })
       const current = readLocalTemplates()
@@ -295,6 +339,12 @@ export async function createGameTemplate(payload: UpsertTemplatePayload): Promis
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markUnsupported('/api/host/templates')
       } else {
+        reportError(err, {
+          category: 'API',
+          context: 'Game-template opslaan',
+          endpoint: '/api/host/templates',
+          showBanner: false,
+        })
         throw err
       }
     }
@@ -328,6 +378,7 @@ export async function updateGameTemplate(
           method: 'PATCH',
           auth: true,
           trackHealth: false,
+          logError: false,
           body: payload,
         },
       )
@@ -338,6 +389,12 @@ export async function updateGameTemplate(
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markUnsupported('/api/host/templates')
       } else {
+        reportError(err, {
+          category: 'API',
+          context: 'Game-template bijwerken',
+          endpoint: `/api/host/templates/${id}`,
+          showBanner: false,
+        })
         throw err
       }
     }
@@ -371,11 +428,18 @@ export async function deleteGameTemplate(id: string): Promise<void> {
         method: 'DELETE',
         auth: true,
         trackHealth: false,
+        logError: false,
       })
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markUnsupported('/api/host/templates')
       } else {
+        reportError(err, {
+          category: 'API',
+          context: 'Game-template verwijderen',
+          endpoint: `/api/host/templates/${id}`,
+          showBanner: false,
+        })
         throw err
       }
     }
@@ -411,11 +475,10 @@ export async function fetchHostPlayers(): Promise<HostPlayerRecord[]> {
   return list.map((p) => {
     const rawAny = p as HostPlayerRecord & {
       requestedDisplayName?: string | null
-      score?: number
     }
     return {
       ...p,
-      points: Number(p.points ?? rawAny.score ?? 0),
+      points: resolvePointsValue(p, 0),
       playerNumber: p.role === 'HOST' ? null : (numberById.get(p.id) ?? p.playerNumber ?? null),
       allowNameChange: Boolean(p.allowNameChange),
       pendingDisplayName: p.pendingDisplayName ?? rawAny.requestedDisplayName ?? null,
@@ -459,6 +522,7 @@ export async function inviteHostPlayer(payload: InvitePlayerPayload): Promise<In
       >('/api/host/players/invite', {
         method: 'POST',
         auth: true,
+        logError: false,
         body,
       })
 
@@ -475,6 +539,12 @@ export async function inviteHostPlayer(payload: InvitePlayerPayload): Promise<In
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markUnsupported('/api/host/players/invite')
       } else {
+        reportError(err, {
+          category: 'API',
+          context: 'Speler uitnodigen',
+          endpoint: '/api/host/players/invite',
+          showBanner: false,
+        })
         throw err
       }
     }
@@ -503,7 +573,9 @@ export async function inviteHostPlayer(payload: InvitePlayerPayload): Promise<In
   }
 
   // Zorg dat startpunten gegarandeerd worden bijgeboekt als de backend-create het veld negeert
-  const returnedPoints = Number(resultPlayer.points ?? 0)
+  const returnedPoints = resolvePointsValue(resultPlayer, 0)
+  resultPlayer = { ...resultPlayer, points: returnedPoints }
+
   if (startPoints !== 0 && returnedPoints === 0 && resultPlayer.id) {
     try {
       await adjustPlayerPoints({
@@ -512,10 +584,17 @@ export async function inviteHostPlayer(payload: InvitePlayerPayload): Promise<In
         reason: 'Startpunten bij aanmaken speler',
       })
       resultPlayer = { ...resultPlayer, points: startPoints }
-    } catch {
-      // negeer als losse boeking mislukt; fout niet blokkerend voor uitnodiging
+    } catch (err) {
+      reportError(err, {
+        category: 'API',
+        context: 'Startpunten bijboeken bij speler aanmaken',
+        endpoint: '/api/host/points',
+        showBanner: true,
+      })
     }
   }
+
+  notifyDataUpdated('host:player-invite')
 
   return {
     player: resultPlayer,
@@ -539,22 +618,39 @@ export async function togglePlayerNameChangeAllowed(
   for (const candidate of candidates) {
     if (unsupportedHostEndpoints.has(`toggleName:${candidate.path}`)) continue
     try {
-      return await apiRequest(candidate.path, {
+      const res = await apiRequest(candidate.path, {
         method: candidate.method,
         auth: true,
+        logError: false,
         body: { allowNameChange },
       })
+      notifyDataUpdated('host:allow-name')
+      return res
     } catch (err) {
       lastError = err
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markUnsupported(`toggleName:${candidate.path}`)
         continue
       }
+      reportError(err, {
+        category: 'API',
+        context: 'Naamwijziging-schakelaar bijwerken',
+        endpoint: candidate.path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('Instelling bijwerken mislukt.')
+  const finalErr =
+    lastError instanceof Error ? lastError : new Error('Instelling bijwerken mislukt.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Naamwijziging-schakelaar bijwerken',
+    endpoint: `/api/host/players/${encodedId}`,
+    showBanner: false,
+  })
+  throw finalErr
 }
 
 /**
@@ -592,9 +688,10 @@ export async function resolveNameChangeRequest(
   for (const candidate of candidates) {
     if (unsupportedHostEndpoints.has(`resolveName:${candidate.path}`)) continue
     try {
-      return await apiRequest(candidate.path, {
+      const res = await apiRequest(candidate.path, {
         method: candidate.method,
         auth: true,
+        logError: false,
         body: {
           approve,
           status: approve ? 'APPROVED' : 'REJECTED',
@@ -602,17 +699,33 @@ export async function resolveNameChangeRequest(
           pendingDisplayName: null,
         },
       })
+      notifyDataUpdated('host:name-resolve')
+      return res
     } catch (err) {
       lastError = err
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markUnsupported(`resolveName:${candidate.path}`)
         continue
       }
+      reportError(err, {
+        category: 'API',
+        context: 'Naamwijzigingsverzoek verwerken',
+        endpoint: candidate.path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('Kon naamwijziging niet verwerken.')
+  const finalErr =
+    lastError instanceof Error ? lastError : new Error('Kon naamwijziging niet verwerken.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Naamwijzigingsverzoek verwerken',
+    endpoint: `/api/host/players/${userId}`,
+    showBanner: false,
+  })
+  throw finalErr
 }
 
 export async function updatePlayerSecretMission(
@@ -635,9 +748,9 @@ export async function updatePlayerSecretMission(
   // Controleer of de backend de bonuspunten direct verrekend heeft; zo niet, boek ze expliciet
   if (payload.secretMissionStatus === 'COMPLETED' && bonus !== 0) {
     const prev = payload.previousPoints
-    const next = updated?.points
+    const next = resolvePointsValue(updated, Number.NaN)
     const alreadyApplied =
-      typeof prev === 'number' && typeof next === 'number' && next >= prev + bonus
+      typeof prev === 'number' && !Number.isNaN(next) && next >= prev + bonus
 
     if (!alreadyApplied) {
       await adjustPlayerPoints({
@@ -648,7 +761,11 @@ export async function updatePlayerSecretMission(
     }
   }
 
-  return updated
+  notifyDataUpdated('host:secret-mission')
+  return {
+    ...updated,
+    points: resolvePointsValue(updated, payload.previousPoints ?? 0),
+  }
 }
 
 export async function resetPlayerPassword(payload: ResetPasswordPayload): Promise<unknown> {
@@ -678,6 +795,7 @@ export async function resetPlayerPassword(payload: ResetPasswordPayload): Promis
       const res = await apiRequest(candidate.path, {
         method: candidate.method,
         auth: true,
+        logError: false,
         body,
       })
       preferredPasswordRouteIndex = idx
@@ -687,11 +805,25 @@ export async function resetPlayerPassword(payload: ResetPasswordPayload): Promis
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         continue
       }
+      reportError(err, {
+        category: 'API',
+        context: 'Wachtwoord resetten',
+        endpoint: candidate.path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('Wachtwoord resetten niet beschikbaar.')
+  const finalErr =
+    lastError instanceof Error ? lastError : new Error('Wachtwoord resetten niet beschikbaar.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Wachtwoord resetten',
+    endpoint: `/api/host/players/${encodedId}/reset-password`,
+    showBanner: false,
+  })
+  throw finalErr
 }
 
 export async function deleteHostPlayer(userId: string): Promise<void> {
@@ -714,17 +846,33 @@ export async function deleteHostPlayer(userId: string): Promise<void> {
       await apiRequest(path, {
         method: 'DELETE',
         auth: true,
+        logError: false,
       })
       preferredDeleteRouteIndex = idx
+      notifyDataUpdated('host:player-delete')
       return
     } catch (err) {
       lastError = err
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         continue
       }
+      reportError(err, {
+        category: 'API',
+        context: 'Speler verwijderen',
+        endpoint: path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('Speler verwijderen mislukt.')
+  const finalErr =
+    lastError instanceof Error ? lastError : new Error('Speler verwijderen mislukt.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Speler verwijderen',
+    endpoint: `/api/host/players/${encodedId}`,
+    showBanner: false,
+  })
+  throw finalErr
 }

@@ -1,7 +1,9 @@
 import { ApiError, apiRequest } from '@/services/apiClient'
+import { reportError } from '@/services/errorStore'
 import {
   buildPlayerRecordDetails,
   fetchPublicOverview,
+  normalizeLeaderboard,
   normalizeRound,
 } from '@/services/publicApi'
 import { logout, updateStoredUser } from '@/services/session'
@@ -17,6 +19,7 @@ import type {
   SocialLinks,
   UpdateProfilePayload,
 } from '@/types/gameday'
+import { resolvePointsValue } from '@/utils/formatters'
 
 interface RawPlayerDashboard {
   player?: Partial<PlayerDashboardData['player']>
@@ -29,6 +32,8 @@ interface RawPlayerDashboard {
   role?: 'HOST' | 'PLAYER'
   rank?: number
   points?: number
+  totalPoints?: number
+  score?: number
   age?: number | null
   bio?: string | null
   socials?: SocialLinks | null
@@ -54,22 +59,45 @@ export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
       auth: true,
       timeoutMs: 15_000,
     }),
-    fetchPublicOverview().catch(() => null),
+    fetchPublicOverview().catch((err) => {
+      if (!(err instanceof ApiError && err.isSessionExpired)) {
+        reportError(err, {
+          category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+          context: 'Algemene stand ophalen voor SpelersDashboard',
+          endpoint: '/api/public/overview',
+          showBanner: false,
+        })
+      }
+      return null
+    }),
   ])
 
   const safeRaw = raw ?? {}
   const rawPlayer = safeRaw.player ?? safeRaw.user ?? safeRaw
   const activeRound = normalizeRound(safeRaw.activeRound ?? overview?.activeRound ?? null)
 
-  const standings: LeaderboardPlayer[] =
+  const rawStandings =
     Array.isArray(safeRaw.standings) && safeRaw.standings.length > 0
       ? safeRaw.standings
       : Array.isArray(safeRaw.leaderboard) && safeRaw.leaderboard.length > 0
         ? safeRaw.leaderboard
         : overview?.leaderboard ?? []
 
+  const standings = normalizeLeaderboard(rawStandings)
+
   const playerId = rawPlayer?.id ?? ''
-  const matchingLeaderboardEntry = standings.find((p) => p.id === playerId)
+  const matchingLeaderboardEntry =
+    standings.find((p) => p.id === playerId) ??
+    overview?.leaderboard.find((p) => p.id === playerId)
+
+  const resolvedPoints = resolvePointsValue(
+    rawPlayer,
+    matchingLeaderboardEntry?.points ?? resolvePointsValue(safeRaw, 0),
+  )
+  const resolvedRank =
+    matchingLeaderboardEntry?.rank && matchingLeaderboardEntry.rank > 0
+      ? matchingLeaderboardEntry.rank
+      : Number(rawPlayer?.rank ?? 0)
 
   const playerObj: PlayerDashboardData['player'] = {
     id: playerId,
@@ -78,8 +106,8 @@ export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
     email: rawPlayer?.email ?? null,
     playerNumber: rawPlayer?.playerNumber ?? matchingLeaderboardEntry?.playerNumber ?? null,
     role: rawPlayer?.role ?? 'PLAYER',
-    rank: Number(rawPlayer?.rank ?? matchingLeaderboardEntry?.rank ?? 0),
-    points: Number(rawPlayer?.points ?? matchingLeaderboardEntry?.points ?? 0),
+    rank: resolvedRank,
+    points: resolvedPoints,
     age: rawPlayer?.age ?? matchingLeaderboardEntry?.age ?? null,
     bio: rawPlayer?.bio ?? matchingLeaderboardEntry?.bio ?? null,
     socials: rawPlayer?.socials ?? matchingLeaderboardEntry?.socials ?? null,
@@ -142,6 +170,7 @@ export async function updatePlayerProfile(payload: UpdateProfilePayload): Promis
         {
           method: candidate.method,
           auth: true,
+          logError: false,
           body: payload,
         },
       )
@@ -159,13 +188,27 @@ export async function updatePlayerProfile(payload: UpdateProfilePayload): Promis
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         continue
       }
+      reportError(err, {
+        category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+        context: 'Profiel opslaan',
+        endpoint: candidate.path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error('Profiel opslaan is nog niet ondersteund door deze backend.')
+  const finalErr =
+    lastError instanceof Error
+      ? lastError
+      : new Error('Profiel opslaan is nog niet ondersteund door deze backend.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Profiel opslaan',
+    endpoint: '/api/player/profile',
+    showBanner: false,
+  })
+  throw finalErr
 }
 
 export async function requestPlayerNameChange(newDisplayName: string): Promise<unknown> {
@@ -182,6 +225,7 @@ export async function requestPlayerNameChange(newDisplayName: string): Promise<u
       return await apiRequest(candidate.path, {
         method: candidate.method,
         auth: true,
+        logError: false,
         body: {
           requestedDisplayName: trimmed,
           displayName: trimmed,
@@ -193,11 +237,25 @@ export async function requestPlayerNameChange(newDisplayName: string): Promise<u
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         continue
       }
+      reportError(err, {
+        category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+        context: 'Naamwijziging aanvragen',
+        endpoint: candidate.path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('Naamwijziging aanvragen mislukt.')
+  const finalErr =
+    lastError instanceof Error ? lastError : new Error('Naamwijziging aanvragen mislukt.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Naamwijziging aanvragen',
+    endpoint: '/api/player/name-change',
+    showBanner: false,
+  })
+  throw finalErr
 }
 
 export async function changePlayerPassword(payload: {
@@ -216,6 +274,7 @@ export async function changePlayerPassword(payload: {
       return await apiRequest(candidate.path, {
         method: candidate.method,
         auth: true,
+        logError: false,
         body: {
           currentPassword: payload.currentPassword || undefined,
           newPassword: payload.newPassword,
@@ -227,11 +286,25 @@ export async function changePlayerPassword(payload: {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         continue
       }
+      reportError(err, {
+        category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+        context: 'Wachtwoord wijzigen',
+        endpoint: candidate.path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('Wachtwoord wijzigen mislukt.')
+  const finalErr =
+    lastError instanceof Error ? lastError : new Error('Wachtwoord wijzigen mislukt.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Wachtwoord wijzigen',
+    endpoint: '/api/player/password',
+    showBanner: false,
+  })
+  throw finalErr
 }
 
 function createRandomNickname(): string {
@@ -251,6 +324,7 @@ export async function wipePlayerPersonalData(): Promise<{ nickname: string }> {
       await apiRequest(candidate.path, {
         method: candidate.method,
         auth: true,
+        logError: false,
         body: { randomNickname, displayName: randomNickname },
       })
       return { nickname: randomNickname }
@@ -258,6 +332,12 @@ export async function wipePlayerPersonalData(): Promise<{ nickname: string }> {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         continue
       }
+      reportError(err, {
+        category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+        context: 'Persoonlijke data wissen',
+        endpoint: candidate.path,
+        showBanner: false,
+      })
       throw err
     }
   }
@@ -281,6 +361,7 @@ export async function deleteOwnAccount(): Promise<void> {
       await apiRequest(path, {
         method: 'DELETE',
         auth: true,
+        logError: false,
       })
       logout()
       return
@@ -289,9 +370,23 @@ export async function deleteOwnAccount(): Promise<void> {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         continue
       }
+      reportError(err, {
+        category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+        context: 'Account verwijderen',
+        endpoint: path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('Account verwijderen is niet beschikbaar.')
+  const finalErr =
+    lastError instanceof Error ? lastError : new Error('Account verwijderen is niet beschikbaar.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Account verwijderen',
+    endpoint: '/api/player/me',
+    showBanner: false,
+  })
+  throw finalErr
 }

@@ -1,6 +1,39 @@
 import type { SocialLinks } from '@/types/gameday'
 import { sanitizeSafeUrl } from '@/utils/urlSafety'
 
+const POINT_KEYS = [
+  'points',
+  'totalPoints',
+  'score',
+  'currentPoints',
+  'pointsAwarded',
+  'deltaPoints',
+] as const
+
+/**
+ * Leest het puntental consistent uit uiteenlopende backend-veldnamen
+ * (points, totalPoints, score, currentPoints, pointsAwarded).
+ */
+export function resolvePointsValue(raw: unknown, fallback = 0): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>
+    for (const key of POINT_KEYS) {
+      const val = obj[key]
+      if (typeof val === 'number' && Number.isFinite(val)) return val
+      if (typeof val === 'string' && val.trim() !== '') {
+        const parsed = Number(val)
+        if (Number.isFinite(parsed)) return parsed
+      }
+    }
+  }
+  return fallback
+}
+
 export function formatSignedPoints(delta: number | undefined | null): string {
   const num = Number(delta ?? 0)
   if (num > 0) return `+${num}`

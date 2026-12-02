@@ -102,8 +102,9 @@ async function copyLink(url: string | null | undefined) {
     window.setTimeout(() => {
       copiedInvite.value = false
     }, 2000)
-  } catch {
+  } catch (err) {
     emit('error', 'Kon activatielink niet kopiëren.')
+    console.warn('[GameDay] Kon activatielink niet kopiëren:', err)
   }
 }
 

@@ -1,4 +1,5 @@
 import { ApiError, apiRequest } from '@/services/apiClient'
+import { reportError } from '@/services/errorStore'
 import { saveSession, updateStoredUser } from '@/services/session'
 import type {
   ActivateAccountPayload,
@@ -58,6 +59,7 @@ export async function fetchActivationDetails(token: string): Promise<ActivationD
         auth: false,
         timeoutMs: 12_000,
         trackHealth: false,
+        logError: false,
       })
       if (res) {
         return {
@@ -82,6 +84,12 @@ export async function fetchActivationDetails(token: string): Promise<ActivationD
           message: err.message || 'Deze activatielink is ongeldig of verlopen.',
         }
       }
+      reportError(err, {
+        category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+        context: 'Uitnodigingsgegevens ophalen',
+        endpoint: path,
+        showBanner: false,
+      })
       throw err
     }
   }
@@ -123,6 +131,7 @@ export async function activateAccount(
         method: 'POST',
         auth: false,
         timeoutMs: 25_000,
+        logError: false,
         body,
       })
       if (res?.token && res?.user) {
@@ -141,11 +150,25 @@ export async function activateAccount(
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         continue
       }
+      reportError(err, {
+        category: err instanceof ApiError && err.isNetworkError ? 'NETWORK' : 'API',
+        context: 'Account activeren',
+        endpoint: path,
+        showBanner: false,
+      })
       throw err
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error('Account activatie mislukt. Controleer je activatielink.')
+  const finalErr =
+    lastError instanceof Error
+      ? lastError
+      : new Error('Account activatie mislukt. Controleer je activatielink.')
+  reportError(finalErr, {
+    category: 'API',
+    context: 'Account activeren',
+    endpoint: '/api/auth/activate',
+    showBanner: false,
+  })
+  throw finalErr
 }

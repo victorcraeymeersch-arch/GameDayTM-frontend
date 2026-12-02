@@ -1,4 +1,5 @@
 import { computed, reactive } from 'vue'
+import { reportError } from '@/services/errorStore'
 import {
   SESSION_EXPIRED_MESSAGE,
   expireSession,
@@ -53,6 +54,10 @@ export interface RequestOptions {
    * Indien false wordt een fout op deze request niet als globale backend-storing gemarkeerd.
    */
   trackHealth?: boolean
+  /**
+   * Indien false wordt een 404/405-probe niet direct in ErrorStore gelogd (bijv. bij fallback-routes).
+   */
+  logError?: boolean
 }
 
 interface ApiHealthState {
@@ -162,6 +167,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     timeoutMs = 15_000,
     hostKey,
     trackHealth = true,
+    logError = true,
   } = options
 
   let token: string | null = null
@@ -235,6 +241,15 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       if (trackHealth) {
         recordBackendFailure(apiError)
       }
+      if (logError) {
+        reportError(apiError, {
+          category: 'API',
+          context: `${method} ${path}`,
+          endpoint: resolvedUrl,
+          status: response.status,
+          showBanner: false,
+        })
+      }
       throw apiError
     }
 
@@ -273,6 +288,15 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
     if (trackHealth) {
       recordBackendFailure(networkError)
+    }
+    if (logError) {
+      reportError(networkError, {
+        category: 'NETWORK',
+        context: `${method} ${path}`,
+        endpoint: resolvedUrl,
+        status: 0,
+        showBanner: false,
+      })
     }
     throw networkError
   } finally {

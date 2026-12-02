@@ -4,6 +4,7 @@ import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
 import PointsChart from '@/components/PointsChart.vue'
 import { useSmartPolling } from '@/composables/useSmartPolling'
 import { ApiError, getReadableApiError } from '@/services/apiClient'
+import { reportError } from '@/services/errorStore'
 import {
   buildPlayerRecordDetails,
   fetchPublicOverview,
@@ -44,6 +45,10 @@ async function loadOverview(): Promise<boolean> {
     ) {
       selectedPlayerId.value = data.leaderboard[0]?.id ?? ''
     }
+
+    if (detailMode.value === 'single' && selectedPlayerId.value) {
+      void loadSelectedPlayerDetail(selectedPlayerId.value, true)
+    }
     return true
   } catch (err) {
     if (err instanceof ApiError && err.isSessionExpired) return false
@@ -75,13 +80,27 @@ const filteredPlayers = computed<LeaderboardPlayer[]>(() => {
 })
 
 const selectedPlayer = computed<LeaderboardPlayer | null>(() => {
-  if (!selectedPlayerId.value) return allPlayers.value[0] ?? null
-  return (
-    remoteSingleDetails.value?.player ??
-    allPlayers.value.find((p) => p.id === selectedPlayerId.value) ??
-    allPlayers.value[0] ??
-    null
-  )
+  const liveMatch = selectedPlayerId.value
+    ? allPlayers.value.find((p) => p.id === selectedPlayerId.value)
+    : allPlayers.value[0]
+
+  const remote =
+    remoteSingleDetails.value?.player?.id === (liveMatch?.id ?? selectedPlayerId.value)
+      ? remoteSingleDetails.value.player
+      : null
+
+  if (liveMatch && remote) {
+    return {
+      ...remote,
+      points: liveMatch.points,
+      rank: liveMatch.rank,
+      playerNumber: liveMatch.playerNumber,
+      displayName: liveMatch.displayName,
+      username: liveMatch.username,
+    }
+  }
+
+  return liveMatch ?? remote ?? allPlayers.value[0] ?? null
 })
 
 const singlePlayerRecords = computed(() => {
@@ -107,16 +126,26 @@ const singlePlayerRecords = computed(() => {
   )
 })
 
-async function loadSelectedPlayerDetail(playerId: string) {
+async function loadSelectedPlayerDetail(playerId: string, silent = false) {
   if (!playerId) return
-  loadingSingle.value = true
+  if (!silent) {
+    loadingSingle.value = true
+  }
   try {
     remoteSingleDetails.value = await fetchPublicPlayerProfile(
       playerId,
       overview.value ?? undefined,
     )
-  } catch {
-    remoteSingleDetails.value = null
+  } catch (err) {
+    reportError(err, {
+      category: 'API',
+      context: 'Spelerdetails ophalen',
+      endpoint: `/api/public/players/${playerId}`,
+      showBanner: false,
+    })
+    if (!silent) {
+      remoteSingleDetails.value = null
+    }
   } finally {
     loadingSingle.value = false
   }
@@ -154,6 +183,7 @@ watch(selectedPlayerId, (newId) => {
       :retrying="isRunning"
       :error-message="errorMessage"
       @retry="triggerNow"
+      @dismiss="errorMessage = null"
     />
 
     <!-- Statusbalk -->

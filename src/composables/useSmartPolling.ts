@@ -1,4 +1,6 @@
 import { onMounted, onUnmounted, ref } from 'vue'
+import { subscribeDataUpdated } from '@/services/dataSync'
+import { reportError } from '@/services/errorStore'
 
 export interface SmartPollingOptions {
   intervalMs: number
@@ -22,6 +24,7 @@ export function useSmartPolling(
 
   let timerId: number | null = null
   let unmounted = false
+  let unsubscribeSync: (() => void) | null = null
 
   function clearTimer() {
     if (timerId !== null) {
@@ -55,7 +58,12 @@ export function useSmartPolling(
     try {
       const ok = await task()
       consecutiveErrors.value = ok ? 0 : consecutiveErrors.value + 1
-    } catch {
+    } catch (err) {
+      reportError(err, {
+        category: 'RUNTIME',
+        context: 'Achtergrond-polling',
+        showBanner: false,
+      })
       consecutiveErrors.value += 1
     } finally {
       isRunning.value = false
@@ -87,6 +95,15 @@ export function useSmartPolling(
 
   onMounted(() => {
     document.addEventListener('visibilitychange', handleVisibilityChange)
+    unsubscribeSync = subscribeDataUpdated(
+      () => {
+        if (!unmounted && !isPaused.value && !isRunning.value) {
+          consecutiveErrors.value = 0
+          void execute(false)
+        }
+      },
+      { includeSameTab: true },
+    )
     if (immediate) {
       void execute(true)
     } else {
@@ -98,6 +115,8 @@ export function useSmartPolling(
     unmounted = true
     clearTimer()
     document.removeEventListener('visibilitychange', handleVisibilityChange)
+    unsubscribeSync?.()
+    unsubscribeSync = null
   })
 
   return {

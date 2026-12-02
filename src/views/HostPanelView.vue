@@ -8,6 +8,7 @@ import HostPlayersManageTab from '@/components/host/HostPlayersManageTab.vue'
 import HostTemplatesArchiveTab from '@/components/host/HostTemplatesArchiveTab.vue'
 import { useSmartPolling } from '@/composables/useSmartPolling'
 import { ApiError, getReadableApiError } from '@/services/apiClient'
+import { reportError } from '@/services/errorStore'
 import {
   extractNameChangeRequestsFromPlayers,
   fetchGameTemplates,
@@ -71,7 +72,12 @@ async function copyShareLink(kind: 'leaderboard' | 'livestream') {
       copiedType.value = null
     }, 2200)
     showToast(`Link gekopieerd: ${url}`)
-  } catch {
+  } catch (err) {
+    reportError(err, {
+      category: 'UI',
+      context: 'Deellink kopiëren naar klembord',
+      showBanner: false,
+    })
     showError('Kon link niet kopiëren.')
   }
 }
@@ -79,27 +85,55 @@ async function copyShareLink(kind: 'leaderboard' | 'livestream') {
 async function loadTemplates() {
   try {
     templates.value = await fetchGameTemplates()
-  } catch {
-    // ignore template load failure
+  } catch (err) {
+    reportError(err, {
+      category: 'API',
+      context: 'Game-templates herladen in Hostpanel',
+      endpoint: '/api/host/templates',
+      showBanner: false,
+    })
+    showError(getReadableApiError(err, 'Kon game-templates niet herladen.'))
   }
 }
 
 async function loadHostData(): Promise<boolean> {
   try {
-    const [playerList, roundList, activityList, tplList, streamInfo] = await Promise.all([
+    const [playerList, roundList, activityRes, tplList, streamRes] = await Promise.all([
       fetchHostPlayers(),
       fetchHostRounds(),
-      fetchHostActivities().catch(() => [] as ActivityItem[]),
+      fetchHostActivities()
+        .then((data) => ({ ok: true as const, data }))
+        .catch((err) => ({ ok: false as const, err })),
       fetchGameTemplates(),
-      fetchStreamStatus().catch(() => null),
+      fetchStreamStatus()
+        .then((data) => ({ ok: true as const, data }))
+        .catch((err) => ({ ok: false as const, err })),
     ])
 
     players.value = playerList
     rounds.value = roundList
-    activities.value = activityList
     templates.value = tplList
-    if (streamInfo) {
-      streamViewerCount.value = streamInfo.viewerCount
+
+    if (activityRes.ok) {
+      activities.value = activityRes.data
+    } else if (!(activityRes.err instanceof ApiError && activityRes.err.isSessionExpired)) {
+      reportError(activityRes.err, {
+        category: 'API',
+        context: 'Activiteitenfeed ophalen in Hostpanel',
+        endpoint: '/api/public/overview',
+        showBanner: false,
+      })
+    }
+
+    if (streamRes.ok) {
+      streamViewerCount.value = streamRes.data.viewerCount
+    } else if (!(streamRes.err instanceof ApiError && streamRes.err.isSessionExpired)) {
+      reportError(streamRes.err, {
+        category: 'API',
+        context: 'Stream-kijkersaantal ophalen in Hostpanel',
+        endpoint: '/api/public/stream',
+        showBanner: false,
+      })
     }
 
     const reqs = extractNameChangeRequestsFromPlayers(playerList)
@@ -169,6 +203,7 @@ onUnmounted(() => {
       :retrying="isRunning"
       :error-message="errorMessage"
       @retry="triggerNow"
+      @dismiss="errorMessage = null"
     />
 
     <!-- Popup / Melding voor Host bij Naamwijzigingsverzoek -->
