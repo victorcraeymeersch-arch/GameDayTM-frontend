@@ -4,6 +4,7 @@ import { getReadableApiError } from '@/services/apiClient'
 import {
   deleteHostPlayer,
   inviteHostPlayer,
+  resendPlayerInviteEmail,
   resetPlayerPassword,
   resolveNameChangeRequest,
   togglePlayerNameChangeAllowed,
@@ -11,10 +12,11 @@ import {
 } from '@/services/hostApi'
 import type {
   HostPlayerRecord,
+  InviteMailStatus,
   NameChangeRequest,
   SecretMissionStatus,
 } from '@/types/gameday'
-import { formatMissionStatus } from '@/utils/formatters'
+import { formatMissionStatus, formatRelativeTime } from '@/utils/formatters'
 
 const props = defineProps<{
   players: HostPlayerRecord[]
@@ -24,6 +26,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   updated: [message: string]
   error: [message: string]
+  refresh: []
 }>()
 
 const searchQuery = ref('')
@@ -42,7 +45,91 @@ const filteredPlayers = computed(() => {
   )
 })
 
+/* ===== Mailstatus helpers ===== */
+function normalizeMailStatus(
+  status: string | null | undefined,
+  emailSent?: boolean | null,
+  emailError?: string | null,
+): InviteMailStatus | null {
+  const upper = (status ?? '').toString().trim().toUpperCase()
+  if (upper === 'SENT' || upper === 'DELIVERED' || upper === 'OK' || upper === 'SUCCESS') {
+    return 'SENT'
+  }
+  if (
+    upper === 'NOT_CONFIGURED' ||
+    upper === 'UNCONFIGURED' ||
+    upper === 'SKIPPED' ||
+    upper === 'DISABLED'
+  ) {
+    return 'NOT_CONFIGURED'
+  }
+  if (upper === 'FAILED' || upper === 'ERROR' || upper === 'BOUNCED') {
+    return 'FAILED'
+  }
+  if (emailSent === true) return 'SENT'
+  if (emailError && emailError.trim()) {
+    return /not configured|unconfigured|smtp|niet geconfigureerd|geen mail/i.test(emailError)
+      ? 'NOT_CONFIGURED'
+      : 'FAILED'
+  }
+  if (emailSent === false) return 'NOT_CONFIGURED'
+  return null
+}
+
+function formatMailStatusLabel(status: InviteMailStatus | null): string {
+  switch (status) {
+    case 'SENT':
+      return 'Verstuurd'
+    case 'NOT_CONFIGURED':
+      return 'Niet geconfigureerd'
+    case 'FAILED':
+      return 'Mislukt'
+    default:
+      return 'Onbekend'
+  }
+}
+
+function getMailBadgeClass(status: InviteMailStatus | null): string {
+  switch (status) {
+    case 'SENT':
+      return 'gd-badge-emerald'
+    case 'NOT_CONFIGURED':
+      return 'gd-badge-amber'
+    case 'FAILED':
+      return 'gd-badge-danger'
+    default:
+      return 'gd-badge-muted'
+  }
+}
+
+function getMailAlertClass(status: InviteMailStatus | null): string {
+  switch (status) {
+    case 'SENT':
+      return 'gd-alert-emerald'
+    case 'FAILED':
+      return 'gd-alert-danger'
+    default:
+      return 'gd-alert-amber'
+  }
+}
+
 /* ===== Nieuwe speler uitnodigen via e-mail + activatielink ===== */
+interface InviteBannerState {
+  playerId: string
+  displayName: string
+  email: string
+  points: number
+  activationLink: string | null
+  emailStatus: InviteMailStatus
+  emailError: string | null
+}
+
+interface ResendFeedbackState {
+  status: InviteMailStatus
+  message: string
+  error: string | null
+}
+
 const inviteForm = reactive({
   email: '',
   displayName: '',
@@ -50,30 +137,52 @@ const inviteForm = reactive({
   points: 0,
 })
 const inviting = ref(false)
-const lastActivationLink = ref<string | null>(null)
-const lastInvitedPoints = ref<number | null>(null)
-const lastInvitedName = ref<string | null>(null)
+const lastInviteResult = ref<InviteBannerState | null>(null)
 const copiedInvite = ref(false)
+const copiedPlayerId = ref<string | null>(null)
+const busyResendId = ref<string | null>(null)
+const resendFeedbackByPlayer = reactive<Record<string, ResendFeedbackState>>({})
+
+function getPlayerMailStatus(player: HostPlayerRecord): InviteMailStatus | null {
+  const feedback = resendFeedbackByPlayer[player.id]
+  if (feedback) return feedback.status
+  return normalizeMailStatus(player.emailStatus, player.emailSent, player.emailError)
+}
+
+function getPlayerMailError(player: HostPlayerRecord): string | null {
+  const feedback = resendFeedbackByPlayer[player.id]
+  if (feedback) return feedback.error
+  return player.emailError?.trim() || null
+}
 
 async function handleInvitePlayer() {
   if (!inviteForm.email.trim() || inviting.value) return
   inviting.value = true
-  lastActivationLink.value = null
-  lastInvitedPoints.value = null
-  lastInvitedName.value = null
+  lastInviteResult.value = null
+  const cleanEmail = inviteForm.email.trim()
   try {
     const startPoints = Number(inviteForm.points) || 0
     const res = await inviteHostPlayer({
-      email: inviteForm.email,
+      email: cleanEmail,
       displayName: inviteForm.displayName.trim() || undefined,
       secretMission: inviteForm.secretMission.trim() || undefined,
       points: startPoints,
     })
 
     const createdPoints = Number(res.player.points ?? startPoints) || 0
-    lastActivationLink.value = res.activationLink ?? null
-    lastInvitedPoints.value = createdPoints
-    lastInvitedName.value = res.player.displayName
+    const mailStatus =
+      normalizeMailStatus(res.emailStatus, res.emailSent, res.emailError) ??
+      (res.emailSent ? 'SENT' : 'NOT_CONFIGURED')
+
+    lastInviteResult.value = {
+      playerId: res.player.id,
+      displayName: res.player.displayName,
+      email: res.player.email || cleanEmail,
+      points: createdPoints,
+      activationLink: res.activationLink ?? res.player.activationLink ?? null,
+      emailStatus: mailStatus,
+      emailError: res.emailError ?? res.player.emailError ?? null,
+    }
 
     inviteForm.email = ''
     inviteForm.displayName = ''
@@ -81,12 +190,23 @@ async function handleInvitePlayer() {
     inviteForm.points = 0
 
     const ptsSuffix = createdPoints !== 0 ? ` (${createdPoints} startpunten)` : ''
-    emit(
-      'updated',
-      res.emailSent
-        ? `Uitnodiging verzonden naar ${res.player.email || res.player.displayName}${ptsSuffix}!`
-        : `Speler ${res.player.displayName}${ptsSuffix} aangemaakt — deel de activatielink hieronder.`,
-    )
+    if (mailStatus === 'SENT') {
+      emit(
+        'updated',
+        `Uitnodiging verstuurd naar ${res.player.email || res.player.displayName}${ptsSuffix}!`,
+      )
+    } else if (mailStatus === 'NOT_CONFIGURED') {
+      emit(
+        'updated',
+        `Speler ${res.player.displayName}${ptsSuffix} aangemaakt — mail is niet geconfigureerd, deel de activatielink handmatig.`,
+      )
+    } else {
+      emit('refresh')
+      emit(
+        'error',
+        `Speler ${res.player.displayName}${ptsSuffix} aangemaakt, maar mail verzenden mislukt: ${res.emailError || 'Controleer mailconfiguratie.'}`,
+      )
+    }
   } catch (err) {
     emit('error', getReadableApiError(err, 'Uitnodigen van speler mislukt.'))
   } finally {
@@ -94,14 +214,92 @@ async function handleInvitePlayer() {
   }
 }
 
-async function copyLink(url: string | null | undefined) {
+async function handleResendInvite(target: {
+  id: string
+  displayName: string
+  email?: string | null
+}) {
+  if (!target.id || busyResendId.value) return
+  busyResendId.value = target.id
+  try {
+    const res = await resendPlayerInviteEmail(target.id)
+    const mailStatus =
+      normalizeMailStatus(res.emailStatus, res.emailSent, res.emailError) ??
+      (res.emailSent ? 'SENT' : 'NOT_CONFIGURED')
+    const mailError = res.emailError ?? res.player.emailError ?? null
+    const updatedLink = res.activationLink ?? res.player.activationLink ?? null
+    const targetEmail = res.player.email || target.email || target.displayName
+
+    if (lastInviteResult.value && lastInviteResult.value.playerId === target.id) {
+      lastInviteResult.value = {
+        ...lastInviteResult.value,
+        emailStatus: mailStatus,
+        emailError: mailError,
+        activationLink: updatedLink ?? lastInviteResult.value.activationLink,
+      }
+    }
+
+    if (mailStatus === 'SENT') {
+      resendFeedbackByPlayer[target.id] = {
+        status: 'SENT',
+        message: `Mail verstuurd naar ${targetEmail}.`,
+        error: null,
+      }
+      emit('updated', `Uitnodigingsmail opnieuw verstuurd naar ${targetEmail}!`)
+    } else if (mailStatus === 'NOT_CONFIGURED') {
+      resendFeedbackByPlayer[target.id] = {
+        status: 'NOT_CONFIGURED',
+        message: 'Mail is niet geconfigureerd op de server. Deel de activatielink handmatig.',
+        error: mailError,
+      }
+      emit('refresh')
+      emit(
+        'error',
+        mailError ||
+          'Mail opnieuw versturen niet mogelijk: e-mail is niet geconfigureerd op de server.',
+      )
+    } else {
+      resendFeedbackByPlayer[target.id] = {
+        status: 'FAILED',
+        message: 'Opnieuw versturen mislukt.',
+        error: mailError || res.message || 'Onbekende mailfout uit de backend.',
+      }
+      emit('refresh')
+      emit(
+        'error',
+        `Mail opnieuw versturen voor ${target.displayName} mislukt: ${mailError || res.message || 'Onbekende mailfout.'}`,
+      )
+    }
+  } catch (err) {
+    const msg = getReadableApiError(err, 'Mail opnieuw versturen mislukt.')
+    resendFeedbackByPlayer[target.id] = {
+      status: 'FAILED',
+      message: 'Opnieuw versturen mislukt.',
+      error: msg,
+    }
+    emit('error', msg)
+  } finally {
+    busyResendId.value = null
+  }
+}
+
+async function copyLink(url: string | null | undefined, playerId?: string) {
   if (!url) return
   try {
     await navigator.clipboard.writeText(url)
-    copiedInvite.value = true
-    window.setTimeout(() => {
-      copiedInvite.value = false
-    }, 2000)
+    if (playerId) {
+      copiedPlayerId.value = playerId
+      window.setTimeout(() => {
+        if (copiedPlayerId.value === playerId) {
+          copiedPlayerId.value = null
+        }
+      }, 2000)
+    } else {
+      copiedInvite.value = true
+      window.setTimeout(() => {
+        copiedInvite.value = false
+      }, 2000)
+    }
   } catch (err) {
     emit('error', 'Kon activatielink niet kopiëren.')
     console.warn('[GameDay] Kon activatielink niet kopiëren:', err)
@@ -376,24 +574,65 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
         </div>
       </form>
 
-      <div v-if="lastActivationLink" class="gd-alert gd-alert-emerald activation-box">
+      <div
+        v-if="lastInviteResult"
+        class="gd-alert activation-box"
+        :class="getMailAlertClass(lastInviteResult.emailStatus)"
+      >
         <div class="activation-copy">
-          <strong>
-            Activatielink klaar om te delen
-            <template v-if="lastInvitedName"> voor {{ lastInvitedName }}</template>
-            <template v-if="lastInvitedPoints !== null && lastInvitedPoints !== 0">
-              ({{ lastInvitedPoints }} startpunten)
-            </template>:
-          </strong>
-          <code class="mono link-code">{{ lastActivationLink }}</code>
+          <div class="activation-head">
+            <strong>
+              Uitnodiging voor {{ lastInviteResult.displayName }}
+              <template v-if="lastInviteResult.points !== 0">
+                ({{ lastInviteResult.points }} startpunten)
+              </template>
+            </strong>
+            <span class="gd-badge" :class="getMailBadgeClass(lastInviteResult.emailStatus)">
+              Mail: {{ formatMailStatusLabel(lastInviteResult.emailStatus) }}
+            </span>
+          </div>
+          <p v-if="lastInviteResult.emailError" class="mail-error-line">
+            Mailmelding: {{ lastInviteResult.emailError }}
+          </p>
+          <p
+            v-else-if="lastInviteResult.emailStatus === 'NOT_CONFIGURED'"
+            class="mail-note-line"
+          >
+            E-mailverzending is niet geconfigureerd op de server — deel de activatielink handmatig.
+          </p>
+          <code v-if="lastInviteResult.activationLink" class="mono link-code">
+            {{ lastInviteResult.activationLink }}
+          </code>
         </div>
-        <button
-          type="button"
-          class="gd-btn gd-btn-sm gd-btn-primary"
-          @click="copyLink(lastActivationLink)"
-        >
-          {{ copiedInvite ? 'Gekopieerd!' : 'Kopieer Activatielink' }}
-        </button>
+        <div class="activation-actions">
+          <button
+            v-if="lastInviteResult.activationLink"
+            type="button"
+            class="gd-btn gd-btn-sm gd-btn-primary"
+            @click="copyLink(lastInviteResult.activationLink)"
+          >
+            {{ copiedInvite ? 'Gekopieerd!' : 'Kopieer Activatielink' }}
+          </button>
+          <button
+            v-if="lastInviteResult.playerId"
+            type="button"
+            class="gd-btn gd-btn-sm"
+            :disabled="busyResendId === lastInviteResult.playerId || !lastInviteResult.email"
+            @click="
+              handleResendInvite({
+                id: lastInviteResult.playerId,
+                displayName: lastInviteResult.displayName,
+                email: lastInviteResult.email,
+              })
+            "
+          >
+            {{
+              busyResendId === lastInviteResult.playerId
+                ? 'Versturen...'
+                : '✉️ Stuur mail opnieuw'
+            }}
+          </button>
+        </div>
       </div>
     </section>
 
@@ -438,6 +677,19 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
                 >
                   Wacht op activatie
                 </span>
+                <span
+                  v-if="
+                    getPlayerMailStatus(player) &&
+                    (player.activated === false ||
+                      Boolean(resendFeedbackByPlayer[player.id]) ||
+                      getPlayerMailStatus(player) === 'FAILED' ||
+                      getPlayerMailStatus(player) === 'NOT_CONFIGURED')
+                  "
+                  class="gd-badge"
+                  :class="getMailBadgeClass(getPlayerMailStatus(player))"
+                >
+                  Mail: {{ formatMailStatusLabel(getPlayerMailStatus(player)) }}
+                </span>
               </div>
               <h4>{{ player.displayName }}</h4>
               <span class="muted-note">
@@ -458,11 +710,70 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
             </label>
           </div>
 
-          <div v-if="player.activationLink && player.activated === false" class="invite-inline">
-            <span class="muted-note">Activatielink:</span>
-            <button type="button" class="gd-btn gd-btn-sm" @click="copyLink(player.activationLink)">
-              Kopieer Link
-            </button>
+          <div
+            v-if="
+              player.activated === false ||
+              Boolean(player.activationLink) ||
+              Boolean(getPlayerMailError(player)) ||
+              Boolean(resendFeedbackByPlayer[player.id])
+            "
+            class="invite-inline-box"
+          >
+            <div class="invite-inline">
+              <span class="muted-note">
+                Uitnodiging
+                <template v-if="player.emailSentAt">
+                  ({{ formatRelativeTime(player.emailSentAt) }})
+                </template>:
+              </span>
+              <span
+                v-if="getPlayerMailStatus(player)"
+                class="gd-badge"
+                :class="getMailBadgeClass(getPlayerMailStatus(player))"
+              >
+                Mail: {{ formatMailStatusLabel(getPlayerMailStatus(player)) }}
+              </span>
+              <div class="invite-inline-actions">
+                <button
+                  v-if="player.activationLink"
+                  type="button"
+                  class="gd-btn gd-btn-sm"
+                  @click="copyLink(player.activationLink, player.id)"
+                >
+                  {{ copiedPlayerId === player.id ? 'Gekopieerd!' : 'Kopieer Activatielink' }}
+                </button>
+                <button
+                  type="button"
+                  class="gd-btn gd-btn-sm"
+                  :disabled="busyResendId === player.id || !player.email"
+                  :title="
+                    !player.email
+                      ? 'Geen e-mailadres bekend voor deze speler'
+                      : 'Stuur uitnodigingsmail opnieuw'
+                  "
+                  @click="handleResendInvite(player)"
+                >
+                  {{ busyResendId === player.id ? 'Versturen...' : '✉️ Stuur mail opnieuw' }}
+                </button>
+              </div>
+            </div>
+
+            <p v-if="getPlayerMailError(player)" class="mail-status-msg is-error">
+              {{ getPlayerMailError(player) }}
+            </p>
+            <p
+              v-else-if="resendFeedbackByPlayer[player.id]"
+              class="mail-status-msg"
+              :class="
+                resendFeedbackByPlayer[player.id]?.status === 'SENT'
+                  ? 'is-success'
+                  : resendFeedbackByPlayer[player.id]?.status === 'NOT_CONFIGURED'
+                    ? 'is-warn'
+                    : 'is-error'
+              "
+            >
+              {{ resendFeedbackByPlayer[player.id]?.message }}
+            </p>
           </div>
 
           <!-- Geheime opdracht editor -->
@@ -698,9 +1009,34 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
 .activation-copy {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: 0.3rem;
   min-width: 0;
-  flex: 1 1 240px;
+  flex: 1 1 260px;
+}
+
+.activation-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.activation-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.mail-error-line,
+.mail-note-line {
+  font-size: 0.82rem;
+  margin: 0;
+  line-height: 1.4;
+}
+
+.mail-error-line {
+  font-weight: 600;
 }
 
 .link-code {
@@ -776,10 +1112,49 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
   cursor: pointer;
 }
 
+.invite-inline-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+
 .invite-inline {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.invite-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.mail-status-msg {
+  font-size: 0.79rem;
+  line-height: 1.35;
+  margin: 0;
+  word-break: break-word;
+}
+
+.mail-status-msg.is-success {
+  color: var(--badge-emerald-text);
+}
+
+.mail-status-msg.is-warn {
+  color: var(--badge-amber-text);
+}
+
+.mail-status-msg.is-error {
+  color: var(--badge-danger-text);
+  font-weight: 600;
 }
 
 .mission-editor {

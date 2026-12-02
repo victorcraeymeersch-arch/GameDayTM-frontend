@@ -142,6 +142,164 @@ function assignPlayerNumbers(players: LeaderboardPlayer[]): Map<string, number> 
   return map
 }
 
+export function normalizeScoreHistory(rawHistory: unknown): PointsHistoryPoint[] {
+  if (!Array.isArray(rawHistory) || rawHistory.length === 0) return []
+
+  const items = rawHistory
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((entry, idx) => {
+      const rawLabel =
+        (typeof entry.label === 'string' && entry.label.trim()) ||
+        (typeof entry.roundTitle === 'string' && entry.roundTitle.trim()) ||
+        (typeof entry.title === 'string' && entry.title.trim()) ||
+        (typeof entry.reason === 'string' && entry.reason.trim()) ||
+        (typeof entry.gameTitle === 'string' && entry.gameTitle.trim()) ||
+        `Stap ${idx + 1}`
+
+      const rawRoundTitle =
+        (typeof entry.roundTitle === 'string' && entry.roundTitle.trim()) ||
+        (typeof entry.title === 'string' && entry.title.trim()) ||
+        (typeof entry.reason === 'string' && entry.reason.trim()) ||
+        rawLabel
+
+      const hasExplicitDelta =
+        entry.pointsDelta !== undefined ||
+        entry.delta !== undefined ||
+        entry.deltaPoints !== undefined ||
+        entry.pointsAwarded !== undefined
+      const rawDelta = hasExplicitDelta
+        ? Number(
+            entry.pointsDelta ??
+              entry.delta ??
+              entry.deltaPoints ??
+              entry.pointsAwarded ??
+              0,
+          )
+        : undefined
+
+      const hasExplicitCumulative =
+        entry.cumulativeScore !== undefined ||
+        entry.cumulativePoints !== undefined ||
+        entry.points !== undefined ||
+        entry.score !== undefined ||
+        entry.totalPoints !== undefined
+      const rawCumulative = hasExplicitCumulative
+        ? Number(
+            entry.cumulativeScore ??
+              entry.cumulativePoints ??
+              entry.points ??
+              entry.score ??
+              entry.totalPoints ??
+              0,
+          )
+        : undefined
+
+      const ts =
+        (typeof entry.timestamp === 'string' && entry.timestamp) ||
+        (typeof entry.createdAt === 'string' && entry.createdAt) ||
+        (typeof entry.playedAt === 'string' && entry.playedAt) ||
+        undefined
+
+      return {
+        label: rawLabel.length > 18 ? `${rawLabel.slice(0, 16)}…` : rawLabel,
+        roundTitle: rawRoundTitle,
+        roundId: typeof entry.roundId === 'string' ? entry.roundId : null,
+        category: typeof entry.category === 'string' ? entry.category : null,
+        type: typeof entry.type === 'string' ? entry.type : null,
+        timestamp: ts,
+        rawCumulative:
+          rawCumulative !== undefined && Number.isFinite(rawCumulative) ? rawCumulative : undefined,
+        rawDelta: rawDelta !== undefined && Number.isFinite(rawDelta) ? rawDelta : undefined,
+      }
+    })
+
+  let running = 0
+  return items.map((item, idx) => {
+    const delta =
+      item.rawDelta !== undefined
+        ? item.rawDelta
+        : item.rawCumulative !== undefined
+          ? idx === 0
+            ? item.rawCumulative
+            : item.rawCumulative - running
+          : 0
+
+    const cumulative = item.rawCumulative !== undefined ? item.rawCumulative : running + delta
+    running = cumulative
+
+    return {
+      label: item.label,
+      points: cumulative,
+      cumulativeScore: cumulative,
+      delta,
+      pointsDelta: delta,
+      roundTitle: item.roundTitle,
+      roundId: item.roundId,
+      category: item.category,
+      type: item.type,
+      timestamp: item.timestamp,
+    }
+  })
+}
+
+export function normalizeRoundHistory(rawRounds: unknown): PlayerRoundRecord[] {
+  if (!Array.isArray(rawRounds) || rawRounds.length === 0) return []
+
+  return rawRounds
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((entry, idx) => {
+      const roundTitle =
+        (typeof entry.roundTitle === 'string' && entry.roundTitle.trim()) ||
+        (typeof entry.title === 'string' && entry.title.trim()) ||
+        (typeof entry.label === 'string' && entry.label.trim()) ||
+        `Onderdeel ${idx + 1}`
+
+      const pts = Number(
+        entry.pointsDelta ??
+          entry.points ??
+          entry.delta ??
+          entry.pointsAwarded ??
+          entry.score ??
+          0,
+      )
+      const safePts = Number.isFinite(pts) ? pts : 0
+
+      const rawCum =
+        entry.cumulativeScore ?? entry.cumulativePoints ?? undefined
+      const cumNum =
+        rawCum !== undefined && Number.isFinite(Number(rawCum)) ? Number(rawCum) : undefined
+
+      return {
+        roundId:
+          (typeof entry.roundId === 'string' && entry.roundId) ||
+          (typeof entry.id === 'string' && entry.id) ||
+          `rec-${idx}`,
+        roundTitle,
+        category: typeof entry.category === 'string' ? entry.category : undefined,
+        points: safePts,
+        pointsDelta: safePts,
+        cumulativePoints: cumNum,
+        cumulativeScore: cumNum,
+        durationSeconds:
+          entry.durationSeconds !== undefined && entry.durationSeconds !== null
+            ? Number(entry.durationSeconds)
+            : null,
+        playedAt:
+          (typeof entry.playedAt === 'string' && entry.playedAt) ||
+          (typeof entry.timestamp === 'string' && entry.timestamp) ||
+          (typeof entry.createdAt === 'string' && entry.createdAt) ||
+          null,
+        rank:
+          entry.rank !== undefined && entry.rank !== null ? Number(entry.rank) : null,
+        isMvp: Boolean(entry.isMvp),
+        note:
+          (typeof entry.note === 'string' && entry.note) ||
+          (typeof entry.reason === 'string' && entry.reason) ||
+          null,
+      }
+    })
+}
+
 export function normalizeLeaderboard(players: unknown): LeaderboardPlayer[] {
   if (!Array.isArray(players)) return []
   const typed = (players as LeaderboardPlayer[]).filter((p) => p && p.role !== 'HOST')
@@ -159,21 +317,28 @@ export function normalizeLeaderboard(players: unknown): LeaderboardPlayer[] {
     return (a.player.displayName ?? '').localeCompare(b.player.displayName ?? '')
   })
 
-  return withPoints.map(({ player, points, playerNumber }, index) => ({
-    ...player,
-    playerNumber,
-    rank: index + 1,
-    points,
-    age: player?.age !== undefined && player?.age !== null ? Number(player.age) : null,
-    bio: player?.bio ?? null,
-    socials: player?.socials ?? null,
-    gamePreferences: Array.isArray(player?.gamePreferences) ? player.gamePreferences : [],
-    previousRank: player?.previousRank ?? null,
-    trendDelta: player?.trendDelta ?? null,
-    activePowerups: Array.isArray(player?.activePowerups) ? player.activePowerups : [],
-    roundHistory: Array.isArray(player?.roundHistory) ? player.roundHistory : undefined,
-    pointsHistory: Array.isArray(player?.pointsHistory) ? player.pointsHistory : undefined,
-  }))
+  return withPoints.map(({ player, points, playerNumber }, index) => {
+    const rawAny = player as LeaderboardPlayer & { scoreHistory?: unknown }
+    const normalizedScore = normalizeScoreHistory(rawAny.scoreHistory ?? rawAny.pointsHistory)
+    const normalizedRounds = normalizeRoundHistory(rawAny.roundHistory)
+
+    return {
+      ...player,
+      playerNumber,
+      rank: index + 1,
+      points,
+      age: player?.age !== undefined && player?.age !== null ? Number(player.age) : null,
+      bio: player?.bio ?? null,
+      socials: player?.socials ?? null,
+      gamePreferences: Array.isArray(player?.gamePreferences) ? player.gamePreferences : [],
+      previousRank: player?.previousRank ?? null,
+      trendDelta: player?.trendDelta ?? null,
+      activePowerups: Array.isArray(player?.activePowerups) ? player.activePowerups : [],
+      roundHistory: normalizedRounds.length > 0 ? normalizedRounds : undefined,
+      pointsHistory: normalizedScore.length > 0 ? normalizedScore : undefined,
+      scoreHistory: normalizedScore.length > 0 ? normalizedScore : undefined,
+    }
+  })
 }
 
 function normalizeActivity(items: unknown): ActivityItem[] {
@@ -191,6 +356,31 @@ function normalizeActivity(items: unknown): ActivityItem[] {
     })
 }
 
+export function deriveRoundRecordsFromHistory(
+  pointsHistory: PointsHistoryPoint[],
+): PlayerRoundRecord[] {
+  if (pointsHistory.length === 0) return []
+  return pointsHistory
+    .map((pt, idx) => {
+      const delta = pt.pointsDelta ?? pt.delta ?? pt.points
+      return {
+        roundId: pt.roundId ?? `hist-${idx}`,
+        roundTitle: pt.roundTitle || pt.label || `Onderdeel ${idx + 1}`,
+        category: pt.category ?? pt.type ?? undefined,
+        points: delta,
+        pointsDelta: delta,
+        cumulativePoints: pt.cumulativeScore ?? pt.points,
+        cumulativeScore: pt.cumulativeScore ?? pt.points,
+        durationSeconds: null,
+        playedAt: pt.timestamp ?? null,
+        rank: null,
+        isMvp: false,
+        note: null,
+      }
+    })
+    .reverse()
+}
+
 export function buildPlayerRecordDetails(
   player: LeaderboardPlayer,
   rounds: Round[],
@@ -199,15 +389,13 @@ export function buildPlayerRecordDetails(
   roundHistory: PlayerRoundRecord[]
   pointsHistory: PointsHistoryPoint[]
 } {
-  if (
-    Array.isArray(player.roundHistory) &&
-    player.roundHistory.length > 0 &&
-    Array.isArray(player.pointsHistory) &&
-    player.pointsHistory.length > 0
-  ) {
+  const existingHistory = normalizeScoreHistory(player.scoreHistory ?? player.pointsHistory)
+  const existingRounds = normalizeRoundHistory(player.roundHistory)
+
+  if (existingHistory.length > 0 && existingRounds.length > 0) {
     return {
-      roundHistory: player.roundHistory,
-      pointsHistory: player.pointsHistory,
+      roundHistory: existingRounds,
+      pointsHistory: existingHistory,
     }
   }
 
@@ -218,11 +406,15 @@ export function buildPlayerRecordDetails(
     return tA - tB
   })
 
+  const coveredRoundIds = new Set<string>()
+  const coveredRoundTitles = new Set<string>()
+
   for (const r of orderedRounds) {
     const scoreEntry = r.playerScores?.find((s) => s.userId === player.id)
     const participantEntry = r.participants?.find((p) => p.id === player.id)
     const matchingActivities = activityFeed.filter(
       (a) =>
+        !a.undone &&
         a.playerId === player.id &&
         (a.roundId === r.id || (a.roundTitle && a.roundTitle === r.title)) &&
         typeof a.deltaPoints === 'number',
@@ -235,19 +427,23 @@ export function buildPlayerRecordDetails(
       Boolean(r.participantIds?.includes(player.id)) ||
       matchingActivities.length > 0
 
-    if (!participated && r.status !== 'FINISHED') continue
-    if (!participated && r.status === 'FINISHED') continue
+    if (!participated) continue
 
-    const pts =
+    coveredRoundIds.add(r.id)
+    if (r.title) coveredRoundTitles.add(r.title)
+
+    const pts = Number(
       scoreEntry?.points ??
-      participantEntry?.pointsAwarded ??
-      (matchingActivities.length > 0 ? activitySum : 0)
+        participantEntry?.pointsAwarded ??
+        (matchingActivities.length > 0 ? activitySum : 0),
+    )
 
     roundRecords.push({
       roundId: r.id,
       roundTitle: r.title,
       category: r.category,
-      points: Number(pts),
+      points: pts,
+      pointsDelta: pts,
       durationSeconds: r.durationSeconds ?? null,
       playedAt: r.endedAt ?? r.startedAt ?? r.createdAt ?? null,
       rank: scoreEntry?.rank ?? null,
@@ -256,63 +452,126 @@ export function buildPlayerRecordDetails(
     })
   }
 
-  // Bouw puntenverloop-grafiek op vanuit rondes en/of losse activity deltas
-  const pointsHistory: PointsHistoryPoint[] = []
-  if (roundRecords.length > 0) {
-    let running = 0
-    roundRecords.forEach((rec, idx) => {
-      running += rec.points
-      rec.cumulativePoints = running
-      pointsHistory.push({
-        label: rec.roundTitle.length > 16 ? `${rec.roundTitle.slice(0, 14)}…` : rec.roundTitle,
-        points: running,
-        delta: rec.points,
-        roundTitle: rec.roundTitle || `Ronde ${idx + 1}`,
-        timestamp: rec.playedAt ?? undefined,
-      })
-    })
-  } else {
-    const playerEvents = [...activityFeed]
-      .filter((a) => a.playerId === player.id && typeof a.deltaPoints === 'number' && !a.undone)
-      .sort((a, b) => (new Date(a.createdAt).getTime() || 0) - (new Date(b.createdAt).getTime() || 0))
+  // Voeg losse punten-events (startpunten, geheime opdrachten, bonussen) toe die niet in een ronde-record zitten
+  const extraActivities = [...activityFeed]
+    .filter(
+      (a) =>
+        !a.undone &&
+        a.playerId === player.id &&
+        typeof a.deltaPoints === 'number' &&
+        a.deltaPoints !== 0 &&
+        !(a.roundId && coveredRoundIds.has(a.roundId)) &&
+        !(a.roundTitle && coveredRoundTitles.has(a.roundTitle)),
+    )
+    .sort((a, b) => (new Date(a.createdAt).getTime() || 0) - (new Date(b.createdAt).getTime() || 0))
 
-    let running = 0
-    playerEvents.forEach((ev, idx) => {
-      const delta = Number(ev.deltaPoints ?? 0)
-      running += delta
-      pointsHistory.push({
-        label: ev.roundTitle || `#${idx + 1}`,
-        points: running,
-        delta,
-        roundTitle: ev.roundTitle ?? ev.message,
-        timestamp: ev.createdAt,
-      })
+  interface TimelineSource {
+    sortMs: number
+    order: number
+    label: string
+    roundTitle: string
+    roundId?: string | null
+    category?: string | null
+    delta: number
+    timestamp?: string
+    roundRecord?: PlayerRoundRecord
+  }
+
+  const timelineSources: TimelineSource[] = []
+  let seq = 0
+
+  for (const rec of roundRecords) {
+    timelineSources.push({
+      sortMs: rec.playedAt ? new Date(rec.playedAt).getTime() || 0 : 0,
+      order: seq++,
+      label: rec.roundTitle.length > 16 ? `${rec.roundTitle.slice(0, 14)}…` : rec.roundTitle,
+      roundTitle: rec.roundTitle,
+      roundId: rec.roundId,
+      category: rec.category ?? null,
+      delta: rec.points,
+      timestamp: rec.playedAt ?? undefined,
+      roundRecord: rec,
     })
   }
 
-  // Zorg dat het laatste grafiekpunt altijd aansluit bij de werkelijke totaalscore
-  if (pointsHistory.length === 0) {
-    pointsHistory.push({
-      label: 'Stand',
-      points: player.points,
-      delta: player.points,
-      roundTitle: 'Huidige totaalscore',
+  for (const ev of extraActivities) {
+    const title = ev.roundTitle || ev.title || ev.message || 'Punten-aanpassing'
+    timelineSources.push({
+      sortMs: ev.createdAt ? new Date(ev.createdAt).getTime() || 0 : 0,
+      order: seq++,
+      label: title.length > 16 ? `${title.slice(0, 14)}…` : title,
+      roundTitle: title,
+      roundId: ev.roundId ?? null,
+      category: ev.type ?? 'BONUS',
+      delta: Number(ev.deltaPoints ?? 0),
+      timestamp: ev.createdAt,
     })
-  } else {
-    const last = pointsHistory[pointsHistory.length - 1]
-    if (last && last.points !== player.points) {
-      pointsHistory.push({
-        label: 'Nu',
+  }
+
+  timelineSources.sort((a, b) => {
+    if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs
+    return a.order - b.order
+  })
+
+  const builtHistory: PointsHistoryPoint[] = []
+  let running = 0
+  for (const src of timelineSources) {
+    running += src.delta
+    if (src.roundRecord) {
+      src.roundRecord.cumulativePoints = running
+      src.roundRecord.cumulativeScore = running
+    }
+    builtHistory.push({
+      label: src.label,
+      points: running,
+      cumulativeScore: running,
+      delta: src.delta,
+      pointsDelta: src.delta,
+      roundTitle: src.roundTitle,
+      roundId: src.roundId,
+      category: src.category,
+      timestamp: src.timestamp,
+    })
+  }
+
+  // Zorg dat het laatste grafiekpunt altijd aansluit bij de werkelijke totaalscore als er punten zijn
+  if (builtHistory.length === 0) {
+    if (player.points !== 0) {
+      builtHistory.push({
+        label: 'Start / Stand',
         points: player.points,
-        delta: player.points - last.points,
-        roundTitle: 'Huidige totaalscore (incl. bonus)',
+        cumulativeScore: player.points,
+        delta: player.points,
+        pointsDelta: player.points,
+        roundTitle: 'Huidige totaalscore',
+      })
+    }
+  } else {
+    const last = builtHistory[builtHistory.length - 1]
+    if (last && last.points !== player.points) {
+      const diff = player.points - last.points
+      builtHistory.push({
+        label: 'Totaalstand',
+        points: player.points,
+        cumulativeScore: player.points,
+        delta: diff,
+        pointsDelta: diff,
+        roundTitle: 'Startpunten / overige bonus',
       })
     }
   }
 
+  const finalPointsHistory = existingHistory.length > 0 ? existingHistory : builtHistory
+  const finalRoundHistory =
+    existingRounds.length > 0
+      ? existingRounds
+      : roundRecords.length > 0
+        ? [...roundRecords].reverse()
+        : deriveRoundRecordsFromHistory(finalPointsHistory)
+
   return {
-    roundHistory: [...roundRecords].reverse(),
-    pointsHistory,
+    roundHistory: finalRoundHistory,
+    pointsHistory: finalPointsHistory,
   }
 }
 
@@ -364,9 +623,11 @@ export async function fetchPublicPlayerProfile(
   if (!unsupportedPublicEndpoints.has(url)) {
     try {
       const raw = await apiRequest<{
-        player?: LeaderboardPlayer
-        roundHistory?: PlayerRoundRecord[]
-        pointsHistory?: PointsHistoryPoint[]
+        player?: LeaderboardPlayer & { scoreHistory?: unknown }
+        roundHistory?: unknown
+        rounds?: unknown
+        pointsHistory?: unknown
+        scoreHistory?: unknown
       } | null>(url, {
         method: 'GET',
         auth: false,
@@ -376,10 +637,45 @@ export async function fetchPublicPlayerProfile(
       })
       if (raw?.player) {
         const normalizedPlayer = normalizeLeaderboard([raw.player])[0] ?? raw.player
+        const normalizedPoints = normalizeScoreHistory(
+          raw.scoreHistory ??
+            raw.pointsHistory ??
+            raw.player.scoreHistory ??
+            raw.player.pointsHistory,
+        )
+        const normalizedRounds = normalizeRoundHistory(
+          raw.roundHistory ?? raw.rounds ?? raw.player.roundHistory,
+        )
+
+        const fallbackDetails =
+          normalizedPoints.length === 0 || normalizedRounds.length === 0
+            ? buildPlayerRecordDetails(
+                normalizedPlayer,
+                overviewFallback?.rounds ?? [],
+                overviewFallback?.activityFeed ?? [],
+              )
+            : null
+
+        const finalPointsHistory =
+          normalizedPoints.length > 0
+            ? normalizedPoints
+            : (fallbackDetails?.pointsHistory ?? [])
+        const finalRoundHistory =
+          normalizedRounds.length > 0
+            ? normalizedRounds
+            : fallbackDetails && fallbackDetails.roundHistory.length > 0
+              ? fallbackDetails.roundHistory
+              : deriveRoundRecordsFromHistory(finalPointsHistory)
+
         return {
-          player: normalizedPlayer,
-          roundHistory: raw.roundHistory ?? normalizedPlayer.roundHistory ?? [],
-          pointsHistory: raw.pointsHistory ?? normalizedPlayer.pointsHistory ?? [],
+          player: {
+            ...normalizedPlayer,
+            pointsHistory: finalPointsHistory,
+            scoreHistory: finalPointsHistory,
+            roundHistory: finalRoundHistory,
+          },
+          roundHistory: finalRoundHistory,
+          pointsHistory: finalPointsHistory,
         }
       }
     } catch (err) {

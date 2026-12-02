@@ -2,9 +2,12 @@ import { ApiError, apiRequest } from '@/services/apiClient'
 import { reportError } from '@/services/errorStore'
 import {
   buildPlayerRecordDetails,
+  deriveRoundRecordsFromHistory,
   fetchPublicOverview,
   normalizeLeaderboard,
   normalizeRound,
+  normalizeRoundHistory,
+  normalizeScoreHistory,
 } from '@/services/publicApi'
 import { logout, updateStoredUser } from '@/services/session'
 import type {
@@ -22,8 +25,16 @@ import type {
 import { resolvePointsValue } from '@/utils/formatters'
 
 interface RawPlayerDashboard {
-  player?: Partial<PlayerDashboardData['player']>
-  user?: Partial<PlayerDashboardData['player']>
+  player?: Partial<PlayerDashboardData['player']> & {
+    scoreHistory?: PointsHistoryPoint[]
+    pointsHistory?: PointsHistoryPoint[]
+    roundHistory?: PlayerRoundRecord[]
+  }
+  user?: Partial<PlayerDashboardData['player']> & {
+    scoreHistory?: PointsHistoryPoint[]
+    pointsHistory?: PointsHistoryPoint[]
+    roundHistory?: PlayerRoundRecord[]
+  }
   id?: string
   username?: string
   displayName?: string
@@ -44,7 +55,9 @@ interface RawPlayerDashboard {
   secretMissionStatus?: SecretMissionStatus
   activeRound?: Round | null
   roundHistory?: PlayerRoundRecord[]
+  rounds?: PlayerRoundRecord[]
   pointsHistory?: PointsHistoryPoint[]
+  scoreHistory?: PointsHistoryPoint[]
   standings?: LeaderboardPlayer[]
   leaderboard?: LeaderboardPlayer[]
   recentActivity?: ActivityItem[]
@@ -120,10 +133,28 @@ export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
     secretMissionStatus: rawPlayer?.secretMissionStatus ?? 'ACTIVE',
   }
 
-  let roundHistory = Array.isArray(safeRaw.roundHistory) ? safeRaw.roundHistory : []
-  let pointsHistory = Array.isArray(safeRaw.pointsHistory) ? safeRaw.pointsHistory : []
+  let pointsHistory = normalizeScoreHistory(
+    safeRaw.scoreHistory ??
+      safeRaw.pointsHistory ??
+      rawPlayer?.scoreHistory ??
+      rawPlayer?.pointsHistory ??
+      matchingLeaderboardEntry?.scoreHistory ??
+      matchingLeaderboardEntry?.pointsHistory,
+  )
+  let roundHistory = normalizeRoundHistory(
+    safeRaw.roundHistory ??
+      safeRaw.rounds ??
+      rawPlayer?.roundHistory ??
+      matchingLeaderboardEntry?.roundHistory,
+  )
 
-  if ((roundHistory.length === 0 || pointsHistory.length === 0) && overview) {
+  const recentActivity = Array.isArray(safeRaw.recentActivity)
+    ? safeRaw.recentActivity
+    : Array.isArray(safeRaw.activities)
+      ? safeRaw.activities
+      : overview?.activityFeed ?? []
+
+  if (roundHistory.length === 0 || pointsHistory.length === 0) {
     const fallbackRecord = buildPlayerRecordDetails(
       {
         id: playerObj.id,
@@ -132,12 +163,20 @@ export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
         playerNumber: playerObj.playerNumber ?? 1,
         rank: playerObj.rank,
         points: playerObj.points,
+        scoreHistory: pointsHistory,
+        pointsHistory,
+        roundHistory,
       },
-      overview.rounds,
-      overview.activityFeed,
+      overview?.rounds ?? [],
+      overview?.activityFeed ?? recentActivity,
     )
-    if (roundHistory.length === 0) roundHistory = fallbackRecord.roundHistory
     if (pointsHistory.length === 0) pointsHistory = fallbackRecord.pointsHistory
+    if (roundHistory.length === 0) {
+      roundHistory =
+        fallbackRecord.roundHistory.length > 0
+          ? fallbackRecord.roundHistory
+          : deriveRoundRecordsFromHistory(pointsHistory)
+    }
   }
 
   return {
@@ -145,12 +184,9 @@ export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
     activeRound,
     roundHistory,
     pointsHistory,
+    scoreHistory: pointsHistory,
     standings,
-    recentActivity: Array.isArray(safeRaw.recentActivity)
-      ? safeRaw.recentActivity
-      : Array.isArray(safeRaw.activities)
-        ? safeRaw.activities
-        : overview?.activityFeed ?? [],
+    recentActivity,
     powerups: Array.isArray(safeRaw.powerups) ? safeRaw.powerups : [],
   }
 }

@@ -108,22 +108,20 @@ const singlePlayerRecords = computed(() => {
   if (!player) {
     return { roundHistory: [] as PlayerRoundRecord[], pointsHistory: [] as PointsHistoryPoint[] }
   }
-  if (
-    remoteSingleDetails.value &&
-    remoteSingleDetails.value.player?.id === player.id &&
-    (remoteSingleDetails.value.roundHistory.length > 0 ||
-      remoteSingleDetails.value.pointsHistory.length > 0)
-  ) {
-    return {
-      roundHistory: remoteSingleDetails.value.roundHistory,
-      pointsHistory: remoteSingleDetails.value.pointsHistory,
-    }
-  }
-  return buildPlayerRecordDetails(
+  const fallback = buildPlayerRecordDetails(
     player,
     overview.value?.rounds ?? [],
     overview.value?.activityFeed ?? [],
   )
+  if (remoteSingleDetails.value && remoteSingleDetails.value.player?.id === player.id) {
+    const remoteRounds = remoteSingleDetails.value.roundHistory
+    const remotePoints = remoteSingleDetails.value.pointsHistory
+    return {
+      roundHistory: remoteRounds.length > 0 ? remoteRounds : fallback.roundHistory,
+      pointsHistory: remotePoints.length > 0 ? remotePoints : fallback.pointsHistory,
+    }
+  }
+  return fallback
 })
 
 async function loadSelectedPlayerDetail(playerId: string, silent = false) {
@@ -496,18 +494,18 @@ watch(selectedPlayerId, (newId) => {
             <PointsChart
               :points-history="singlePlayerRecords.pointsHistory"
               title="Puntenverloop"
-              :subtitle="loadingSingle ? 'Details bijwerken...' : 'Cumulatieve totaalscore per ronde'"
+              :subtitle="loadingSingle ? 'Gegevens bijwerken...' : 'Cumulatieve totaalscore (startpunten, rondes & bonussen)'"
             />
           </div>
 
           <!-- Gespeelde rondes & punten per game -->
           <div class="rounds-history-card">
             <div class="history-head">
-              <h3>Gespeelde Rondes &amp; Punten per Game ({{ singlePlayerRecords.roundHistory.length }})</h3>
+              <h3>Gespeelde Rondes &amp; Punten per Onderdeel ({{ singlePlayerRecords.roundHistory.length }})</h3>
             </div>
 
             <div v-if="singlePlayerRecords.roundHistory.length === 0" class="empty-box">
-              Nog geen afzonderlijke ronde-records beschikbaar voor deze speler.
+              Nog geen afzonderlijke ronde- of puntenrecords beschikbaar voor deze speler.
             </div>
 
             <div v-else class="history-list">
@@ -524,13 +522,19 @@ watch(selectedPlayerId, (newId) => {
                   </div>
                   <strong>{{ rec.roundTitle }}</strong>
                   <span class="muted-sub">
-                    Duur: {{ formatDurationReadable(rec.durationSeconds) }}
+                    <template v-if="rec.durationSeconds">
+                      Duur: {{ formatDurationReadable(rec.durationSeconds) }}
+                    </template>
+                    <template v-else>Punten-onderdeel</template>
+                    <template v-if="rec.cumulativeScore !== undefined || rec.cumulativePoints !== undefined">
+                      • Totaal daarna: {{ rec.cumulativeScore ?? rec.cumulativePoints }} pt
+                    </template>
                     <template v-if="rec.note"> • {{ rec.note }}</template>
                   </span>
                 </div>
 
-                <div class="history-points mono" :class="rec.points >= 0 ? 'is-pos' : 'is-neg'">
-                  {{ formatSignedPoints(rec.points) }} pt
+                <div class="history-points mono" :class="(rec.pointsDelta ?? rec.points) >= 0 ? 'is-pos' : 'is-neg'">
+                  {{ formatSignedPoints(rec.pointsDelta ?? rec.points) }} pt
                 </div>
               </div>
             </div>

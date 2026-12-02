@@ -8,6 +8,7 @@ import type {
   AdjustPointsPayload,
   GameTemplate,
   HostPlayerRecord,
+  InviteMailStatus,
   InvitePlayerPayload,
   InvitePlayerResponse,
   NameChangeRequest,
@@ -451,6 +452,91 @@ export async function deleteGameTemplate(id: string): Promise<void> {
 
 /* ==================== Spelers, Uitnodigingen & Naamwijzigingen ==================== */
 
+interface RawMailFields {
+  emailSent?: boolean | null
+  inviteEmailSent?: boolean | null
+  emailStatus?: string | null
+  inviteEmailStatus?: string | null
+  mailStatus?: string | null
+  emailError?: string | null
+  inviteEmailError?: string | null
+  mailError?: string | null
+  emailSentAt?: string | null
+  inviteEmailSentAt?: string | null
+  lastInviteEmailAt?: string | null
+  message?: string | null
+}
+
+function buildFallbackActivationLink(token: string | null | undefined): string | null {
+  const clean = token?.trim()
+  if (!clean || typeof window === 'undefined') return null
+  return `${window.location.origin}/activate/${encodeURIComponent(clean)}`
+}
+
+function resolveInviteMailDetails(
+  raw: RawMailFields | null | undefined,
+  defaultStatus?: InviteMailStatus,
+): {
+  emailStatus: InviteMailStatus | undefined
+  emailSent: boolean
+  emailError: string | null
+  emailSentAt: string | null
+} {
+  const rawError =
+    raw?.emailError ?? raw?.inviteEmailError ?? raw?.mailError ?? null
+  const cleanError = typeof rawError === 'string' && rawError.trim() ? rawError.trim() : null
+  const rawSentAt =
+    raw?.emailSentAt ?? raw?.inviteEmailSentAt ?? raw?.lastInviteEmailAt ?? null
+  const rawSentFlag =
+    typeof raw?.emailSent === 'boolean'
+      ? raw.emailSent
+      : typeof raw?.inviteEmailSent === 'boolean'
+        ? raw.inviteEmailSent
+        : undefined
+  const rawStatus = (raw?.emailStatus ?? raw?.inviteEmailStatus ?? raw?.mailStatus ?? '')
+    .toString()
+    .trim()
+    .toUpperCase()
+
+  let status: InviteMailStatus | undefined = defaultStatus
+  if (rawStatus === 'SENT' || rawStatus === 'DELIVERED' || rawStatus === 'OK' || rawStatus === 'SUCCESS') {
+    status = 'SENT'
+  } else if (
+    rawStatus === 'NOT_CONFIGURED' ||
+    rawStatus === 'UNCONFIGURED' ||
+    rawStatus === 'SKIPPED' ||
+    rawStatus === 'DISABLED'
+  ) {
+    status = 'NOT_CONFIGURED'
+  } else if (rawStatus === 'FAILED' || rawStatus === 'ERROR' || rawStatus === 'BOUNCED') {
+    status = 'FAILED'
+  } else if (rawSentFlag === true) {
+    status = 'SENT'
+  } else if (rawSentFlag === false) {
+    if (
+      cleanError &&
+      /not configured|unconfigured|smtp|niet geconfigureerd|geen mail/i.test(cleanError)
+    ) {
+      status = 'NOT_CONFIGURED'
+    } else if (cleanError) {
+      status = 'FAILED'
+    } else {
+      status = 'NOT_CONFIGURED'
+    }
+  } else if (cleanError) {
+    status = /not configured|unconfigured|smtp|niet geconfigureerd|geen mail/i.test(cleanError)
+      ? 'NOT_CONFIGURED'
+      : 'FAILED'
+  }
+
+  return {
+    emailStatus: status,
+    emailSent: status === 'SENT',
+    emailError: cleanError,
+    emailSentAt: rawSentAt,
+  }
+}
+
 export async function fetchHostPlayers(): Promise<HostPlayerRecord[]> {
   const res = await apiRequest<HostPlayerRecord[] | { players?: HostPlayerRecord[] } | null>(
     '/api/host/players',
@@ -473,15 +559,25 @@ export async function fetchHostPlayers(): Promise<HostPlayerRecord[]> {
   })
 
   return list.map((p) => {
-    const rawAny = p as HostPlayerRecord & {
-      requestedDisplayName?: string | null
-    }
+    const rawAny = p as HostPlayerRecord &
+      RawMailFields & {
+        requestedDisplayName?: string | null
+        activationUrl?: string | null
+        activationToken?: string | null
+      }
+    const mail = resolveInviteMailDetails(rawAny)
+    const fallbackLink = buildFallbackActivationLink(rawAny.activationToken)
     return {
       ...p,
       points: resolvePointsValue(p, 0),
       playerNumber: p.role === 'HOST' ? null : (numberById.get(p.id) ?? p.playerNumber ?? null),
       allowNameChange: Boolean(p.allowNameChange),
       pendingDisplayName: p.pendingDisplayName ?? rawAny.requestedDisplayName ?? null,
+      activationLink: p.activationLink ?? rawAny.activationUrl ?? fallbackLink,
+      emailSent: mail.emailStatus ? mail.emailSent : p.emailSent,
+      emailStatus: mail.emailStatus ?? p.emailStatus ?? null,
+      emailError: mail.emailError ?? p.emailError ?? null,
+      emailSentAt: mail.emailSentAt ?? p.emailSentAt ?? null,
     }
   })
 }
@@ -514,11 +610,15 @@ export async function inviteHostPlayer(payload: InvitePlayerPayload): Promise<In
   let activationLink: string | null = null
   let activationToken: string | null = null
   let emailSent = false
+  let emailStatus: InviteMailStatus = 'NOT_CONFIGURED'
+  let emailError: string | null = null
+  let responseMessage: string | null = null
 
   if (!unsupportedHostEndpoints.has('/api/host/players/invite')) {
     try {
       const res = await apiRequest<
-        InvitePlayerResponse & { player?: HostPlayerRecord; activationUrl?: string }
+        InvitePlayerResponse &
+          RawMailFields & { player?: HostPlayerRecord & RawMailFields; activationUrl?: string }
       >('/api/host/players/invite', {
         method: 'POST',
         auth: true,
@@ -527,14 +627,28 @@ export async function inviteHostPlayer(payload: InvitePlayerPayload): Promise<In
       })
 
       activationToken = res.activationToken ?? null
-      const fallbackUrl =
-        activationToken && typeof window !== 'undefined'
-          ? `${window.location.origin}/activate/${encodeURIComponent(activationToken)}`
-          : null
+      const fallbackUrl = buildFallbackActivationLink(activationToken)
 
       resultPlayer = res.player ?? (res as unknown as HostPlayerRecord)
       activationLink = res.activationLink ?? res.activationUrl ?? fallbackUrl
-      emailSent = res.emailSent ?? true
+
+      const mail = resolveInviteMailDetails(
+        {
+          emailSent: res.emailSent ?? res.player?.emailSent,
+          inviteEmailSent: res.inviteEmailSent ?? res.player?.inviteEmailSent,
+          emailStatus: res.emailStatus ?? res.player?.emailStatus,
+          inviteEmailStatus: res.inviteEmailStatus ?? res.player?.inviteEmailStatus,
+          mailStatus: res.mailStatus ?? res.player?.mailStatus,
+          emailError: res.emailError ?? res.player?.emailError,
+          inviteEmailError: res.inviteEmailError ?? res.player?.inviteEmailError,
+          mailError: res.mailError ?? res.player?.mailError,
+        },
+        'SENT',
+      )
+      emailStatus = mail.emailStatus ?? 'SENT'
+      emailSent = mail.emailSent
+      emailError = mail.emailError
+      responseMessage = typeof res.message === 'string' ? res.message : null
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         markUnsupported('/api/host/players/invite')
@@ -552,7 +666,7 @@ export async function inviteHostPlayer(payload: InvitePlayerPayload): Promise<In
 
   if (!resultPlayer) {
     const created = await apiRequest<
-      HostPlayerRecord & { activationLink?: string; activationToken?: string }
+      HostPlayerRecord & RawMailFields & { activationLink?: string; activationToken?: string }
     >('/api/host/players', {
       method: 'POST',
       auth: true,
@@ -564,17 +678,24 @@ export async function inviteHostPlayer(payload: InvitePlayerPayload): Promise<In
 
     resultPlayer = created
     activationToken = created.activationToken ?? null
-    activationLink =
-      created.activationLink ??
-      (activationToken && typeof window !== 'undefined'
-        ? `${window.location.origin}/activate/${encodeURIComponent(activationToken)}`
-        : null)
-    emailSent = false
+    activationLink = created.activationLink ?? buildFallbackActivationLink(activationToken)
+    const mail = resolveInviteMailDetails(created, 'NOT_CONFIGURED')
+    emailStatus = mail.emailStatus ?? 'NOT_CONFIGURED'
+    emailSent = mail.emailSent
+    emailError = mail.emailError
+    responseMessage = typeof created.message === 'string' ? created.message : null
   }
 
   // Zorg dat startpunten gegarandeerd worden bijgeboekt als de backend-create het veld negeert
   const returnedPoints = resolvePointsValue(resultPlayer, 0)
-  resultPlayer = { ...resultPlayer, points: returnedPoints }
+  resultPlayer = {
+    ...resultPlayer,
+    points: returnedPoints,
+    activationLink: resultPlayer.activationLink ?? activationLink,
+    emailSent,
+    emailStatus,
+    emailError,
+  }
 
   if (startPoints !== 0 && returnedPoints === 0 && resultPlayer.id) {
     try {
@@ -601,6 +722,66 @@ export async function inviteHostPlayer(payload: InvitePlayerPayload): Promise<In
     activationLink,
     activationToken,
     emailSent,
+    emailStatus,
+    emailError,
+    message: responseMessage,
+  }
+}
+
+export async function resendPlayerInviteEmail(userId: string): Promise<InvitePlayerResponse> {
+  const endpoint = `/api/host/players/${encodeURIComponent(userId)}/resend-invite`
+  const res = await apiRequest<
+    InvitePlayerResponse &
+      RawMailFields & {
+        player?: HostPlayerRecord & RawMailFields
+        activationUrl?: string
+      }
+  >(endpoint, {
+    method: 'POST',
+    auth: true,
+  })
+
+  const activationToken = res.activationToken ?? null
+  const activationLink =
+    res.activationLink ?? res.activationUrl ?? buildFallbackActivationLink(activationToken)
+
+  const mail = resolveInviteMailDetails(
+    {
+      emailSent: res.emailSent ?? res.player?.emailSent,
+      inviteEmailSent: res.inviteEmailSent ?? res.player?.inviteEmailSent,
+      emailStatus: res.emailStatus ?? res.player?.emailStatus,
+      inviteEmailStatus: res.inviteEmailStatus ?? res.player?.inviteEmailStatus,
+      mailStatus: res.mailStatus ?? res.player?.mailStatus,
+      emailError: res.emailError ?? res.player?.emailError,
+      inviteEmailError: res.inviteEmailError ?? res.player?.inviteEmailError,
+      mailError: res.mailError ?? res.player?.mailError,
+      emailSentAt: res.emailSentAt ?? res.player?.emailSentAt,
+    },
+    'SENT',
+  )
+
+  const playerBase = res.player ?? (res as unknown as HostPlayerRecord)
+  const player: HostPlayerRecord = {
+    ...playerBase,
+    id: playerBase?.id || userId,
+    points: resolvePointsValue(playerBase, 0),
+    activationLink: playerBase?.activationLink ?? activationLink,
+    emailSent: mail.emailSent,
+    emailStatus: mail.emailStatus ?? 'SENT',
+    emailError: mail.emailError,
+    emailSentAt: mail.emailSentAt,
+  }
+
+  notifyDataUpdated('host:player-resend-invite')
+
+  return {
+    player,
+    activationLink: player.activationLink ?? activationLink,
+    activationToken,
+    emailSent: mail.emailSent,
+    emailStatus: mail.emailStatus ?? 'SENT',
+    emailError: mail.emailError,
+    message: typeof res.message === 'string' ? res.message : null,
   }
 }
 

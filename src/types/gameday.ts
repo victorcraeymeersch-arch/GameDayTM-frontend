@@ -167,7 +167,9 @@ export interface PlayerRoundRecord {
   roundTitle: string
   category?: string
   points: number
+  pointsDelta?: number
   cumulativePoints?: number
+  cumulativeScore?: number
   durationSeconds?: number | null
   playedAt?: string | null
   rank?: number | null
@@ -178,8 +180,13 @@ export interface PlayerRoundRecord {
 export interface PointsHistoryPoint {
   label: string
   points: number
+  cumulativeScore?: number
   delta?: number
+  pointsDelta?: number
   roundTitle?: string
+  roundId?: string | null
+  category?: string | null
+  type?: string | null
   timestamp?: string
 }
 
@@ -208,6 +215,7 @@ export interface LeaderboardPlayer {
   activePowerups?: PowerupBadge[]
   roundHistory?: PlayerRoundRecord[]
   pointsHistory?: PointsHistoryPoint[]
+  scoreHistory?: PointsHistoryPoint[]
   createdAt?: string | null
 }
 
@@ -290,6 +298,7 @@ export interface PlayerDashboardData {
   activeRound: Round | null
   roundHistory: PlayerRoundRecord[]
   pointsHistory: PointsHistoryPoint[]
+  scoreHistory?: PointsHistoryPoint[]
   standings: LeaderboardPlayer[]
   recentActivity: ActivityItem[]
   powerups?: PowerupBadge[]
@@ -303,6 +312,8 @@ export interface UpdateProfilePayload {
   socials?: SocialLinks
   gamePreferences?: GamePreferenceItem[]
 }
+
+export type InviteMailStatus = 'SENT' | 'NOT_CONFIGURED' | 'FAILED'
 
 export interface HostPlayerRecord {
   id: string
@@ -319,6 +330,10 @@ export interface HostPlayerRecord {
   pendingDisplayName?: string | null
   activated?: boolean
   activationLink?: string | null
+  emailSent?: boolean
+  emailStatus?: InviteMailStatus | string | null
+  emailError?: string | null
+  emailSentAt?: string | null
   secretMission: string | null
   secretMissionStatus: SecretMissionStatus
   createdAt?: string
@@ -382,6 +397,9 @@ export interface InvitePlayerResponse {
   activationLink?: string | null
   activationToken?: string | null
   emailSent?: boolean
+  emailStatus?: InviteMailStatus | string | null
+  emailError?: string | null
+  message?: string | null
 }
 
 export interface UpdateMissionPayload {

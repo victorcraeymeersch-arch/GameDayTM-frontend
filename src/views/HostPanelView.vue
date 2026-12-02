@@ -386,6 +386,7 @@ onUnmounted(() => {
         :name-requests="nameRequests"
         @updated="handleTabUpdated"
         @error="showError"
+        @refresh="loadHostData"
       />
     </template>
   </main>

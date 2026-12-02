@@ -341,22 +341,22 @@ onUnmounted(() => {
     <div class="bottom-grid">
       <section class="gd-card gd-card-pad chart-section">
         <PointsChart
-          :points-history="dashboard?.pointsHistory ?? []"
+          :points-history="dashboard?.scoreHistory ?? dashboard?.pointsHistory ?? []"
           title="Jouw Puntenverloop"
-          subtitle="Hoe jij ervoor staat doorheen de gespeelde rondes"
+          subtitle="Cumulatieve totaalscore (startpunten, gespeelde rondes & bonussen)"
         />
       </section>
 
       <section class="gd-card gd-card-pad">
         <div class="section-title-row">
-          <h3>Eigen Punten per Ronde</h3>
+          <h3>Eigen Punten per Ronde / Onderdeel</h3>
           <span class="gd-badge gd-badge-muted mono">
-            {{ dashboard?.roundHistory.length ?? 0 }} rondes
+            {{ dashboard?.roundHistory.length ?? 0 }} onderdelen
           </span>
         </div>
 
         <div v-if="!dashboard || dashboard.roundHistory.length === 0" class="empty-inline">
-          Nog geen rondes met punten voor jouw account.
+          Nog geen rondes of puntenonderdelen voor jouw account.
         </div>
 
         <div v-else class="list-stack">
@@ -369,12 +369,18 @@ onUnmounted(() => {
               <strong>{{ rec.roundTitle }}</strong>
               <span class="sub-line">
                 <template v-if="rec.category">{{ rec.category }} • </template>
-                {{ formatDurationReadable(rec.durationSeconds) }}
+                <template v-if="rec.durationSeconds">
+                  {{ formatDurationReadable(rec.durationSeconds) }}
+                </template>
+                <template v-else>Punten-onderdeel</template>
+                <template v-if="rec.cumulativeScore !== undefined || rec.cumulativePoints !== undefined">
+                  • Totaal: {{ rec.cumulativeScore ?? rec.cumulativePoints }} pt
+                </template>
                 <template v-if="rec.isMvp"> • 🏆 MVP</template>
               </span>
             </div>
-            <span class="mono row-pts" :class="rec.points >= 0 ? 'is-pos' : 'is-neg'">
-              {{ formatSignedPoints(rec.points) }} pt
+            <span class="mono row-pts" :class="(rec.pointsDelta ?? rec.points) >= 0 ? 'is-pos' : 'is-neg'">
+              {{ formatSignedPoints(rec.pointsDelta ?? rec.points) }} pt
             </span>
           </div>
         </div>
