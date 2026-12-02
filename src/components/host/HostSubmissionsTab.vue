@@ -286,10 +286,10 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
           </div>
           <div class="sub-head-badges">
             <span
-              v-if="parseSubmissionMetrics(sub.content, selectedRound?.builtInType).badgeLabel"
+              v-if="parseSubmissionMetrics(sub.content, selectedRound?.builtInType, sub.scoreMetric).badgeLabel"
               class="gd-badge gd-badge-emerald mono"
             >
-              {{ parseSubmissionMetrics(sub.content, selectedRound?.builtInType).badgeLabel }}
+              {{ parseSubmissionMetrics(sub.content, selectedRound?.builtInType, sub.scoreMetric).badgeLabel }}
             </span>
             <span
               class="gd-badge mono"
@@ -309,7 +309,7 @@ const SCORE_PRESETS = SUBMISSION_SCORE_PRESETS
         </div>
 
         <div class="sub-content-box">
-          {{ parseSubmissionMetrics(sub.content, selectedRound?.builtInType).cleanText }}
+          {{ parseSubmissionMetrics(sub.content, selectedRound?.builtInType, sub.scoreMetric).cleanText }}
         </div>
 
         <div class="grade-controls">

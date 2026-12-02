@@ -38,6 +38,22 @@ const requestedRoundId = computed(() => {
   return typeof param === 'string' && param.trim() ? param : undefined
 })
 
+const participantProgress = computed(() => {
+  const r = round.value
+  if (!r) return null
+  const total =
+    r.totalPlayers ??
+    leaderboard.value.filter((p) => p.role !== 'HOST').length
+  if (!total) return null
+  const submitted =
+    r.submissionCount ??
+    (publicSubmissions.value.length > 0 ? publicSubmissions.value.length : standings.value.length)
+  if (submitted <= 0 && (!r.builtInType || r.builtInType === 'NONE')) {
+    return null
+  }
+  return { submitted, total }
+})
+
 async function loadGameDetail(): Promise<boolean> {
   try {
     const detail = await fetchPublicGameDetail(requestedRoundId.value)
@@ -130,6 +146,7 @@ function handleSelectRound(event: Event) {
     <!-- Actieve/Geselecteerde Ronde -->
     <ActiveRoundBanner
       :round="round"
+      :participant-progress="participantProgress"
       :show-dashboard-link="false"
       :show-spectator-link="false"
       :loading="loadingInitial"
@@ -157,10 +174,10 @@ function handleSelectRound(event: Event) {
                 <strong>{{ sub.displayName || sub.username || 'Speler' }}</strong>
                 <div class="public-sub-badges">
                   <span
-                    v-if="parseSubmissionMetrics(sub.content, round?.builtInType).badgeLabel"
+                    v-if="parseSubmissionMetrics(sub.content, round?.builtInType, sub.scoreMetric).badgeLabel"
                     class="gd-badge gd-badge-emerald mono"
                   >
-                    {{ parseSubmissionMetrics(sub.content, round?.builtInType).badgeLabel }}
+                    {{ parseSubmissionMetrics(sub.content, round?.builtInType, sub.scoreMetric).badgeLabel }}
                   </span>
                   <span
                     v-if="sub.pointsAwarded !== null && sub.pointsAwarded !== undefined"
@@ -171,7 +188,7 @@ function handleSelectRound(event: Event) {
                 </div>
               </div>
               <p class="public-sub-text">
-                {{ parseSubmissionMetrics(sub.content, round?.builtInType).cleanText }}
+                {{ parseSubmissionMetrics(sub.content, round?.builtInType, sub.scoreMetric).cleanText }}
               </p>
               <span class="public-sub-time mono">{{ formatRelativeTime(sub.createdAt) }}</span>
             </li>

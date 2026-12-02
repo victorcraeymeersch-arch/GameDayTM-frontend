@@ -33,6 +33,7 @@ export interface RoundTemplateConfig {
   scenarioPrompt: string
   rules: string
   durationSeconds?: number
+  pointsMultiplier?: number
 }
 
 export interface ActivityBadgeStyle {
@@ -106,6 +107,16 @@ export const BUILT_IN_MODULES: Record<string, BuiltInModuleConfig> = {
     hint: 'Wacht tot het vlak groen wordt en klik! De snelste reactietijd (ms) pakt automatisch de hoogste ranking.',
     supportsAutoScore: true,
   },
+  REACTION_SCORE: {
+    type: 'REACTION_SCORE',
+    badgeLabel: 'Reaction Score',
+    heading: 'Reaction Score — Klik zo snel als je kan!',
+    placeholder: '',
+    submitButtonLabel: 'Score Versturen',
+    updateButtonLabel: 'Nieuwe Score Versturen',
+    hint: 'Wacht tot het vlak groen kleurt en klik direct. Je snelste ms-score gaat naar de live tussenstand.',
+    supportsAutoScore: true,
+  },
   NUMBER_DUEL: {
     type: 'NUMBER_DUEL',
     badgeLabel: 'Number Duel',
@@ -115,6 +126,15 @@ export const BUILT_IN_MODULES: Record<string, BuiltInModuleConfig> = {
     updateButtonLabel: 'Getal Aanpassen',
     hint: 'Kies een getal tussen 1 en 100. De host kan automatisch scoren op het winnende doelgetal!',
     supportsAutoScore: true,
+  },
+  EMBED_URL: {
+    type: 'EMBED_URL',
+    badgeLabel: 'Ingebouwde Game-Embed',
+    heading: 'Ingebouwde Game — Speel & Stuur Score In',
+    placeholder: 'Vul eventueel je eindscore, ronde-uitkomst of opmerking in...',
+    submitButtonLabel: 'Resultaat Insturen',
+    updateButtonLabel: 'Resultaat Bijwerken',
+    hint: 'Speel het spel direct in het ingebouwde venster en stuur je resultaat door naar de host.',
   },
 }
 
@@ -184,6 +204,7 @@ export const ROUND_TEMPLATES: readonly RoundTemplateConfig[] = [
       'Je zit vast in een lift met een losgebroken struisvogel en maar één banaan op zak. Hoe overleef je?',
     rules: 'Maximaal 3 zinnen. Creativiteit > realisme.',
     durationSeconds: 120,
+    pointsMultiplier: 1,
   },
   {
     label: 'Reaction Duel (Auto-score)',
@@ -194,6 +215,7 @@ export const ROUND_TEMPLATES: readonly RoundTemplateConfig[] = [
     scenarioPrompt: 'Klik zodra het scherm groen kleurt. Valse start telt niet!',
     rules: 'Beste tijd na 1 poging wordt direct naar de host gestuurd.',
     durationSeconds: 90,
+    pointsMultiplier: 1,
   },
   {
     label: 'Number Duel (1–100)',
@@ -204,16 +226,18 @@ export const ROUND_TEMPLATES: readonly RoundTemplateConfig[] = [
     scenarioPrompt: 'Wie het dichtst bij het doelgetal (of het unieke laagste getal) zit wint!',
     rules: 'Geen overleg met andere spelers.',
     durationSeconds: 60,
+    pointsMultiplier: 1,
   },
   {
-    label: 'Hot Takes Stemmen',
-    title: 'Hot Takes — Eens of Oneens?',
+    label: 'Hot Takes (2x Punten)',
+    title: 'Hot Takes — Dubbele Punten Ronde',
     category: 'PARTY',
     builtInType: 'HOT_TAKE_VOTE',
-    description: 'Breng je stem uit en overtuig de groep van jouw gelijk.',
+    description: 'Breng je stem uit en overtuig de groep van jouw gelijk voor dubbele punten!',
     scenarioPrompt: 'Ananas op pizza is beter dan extra kaas. Eens of oneens?',
     rules: 'Stem eerst, verdedig daarna live in Discord.',
     durationSeconds: 90,
+    pointsMultiplier: 2,
   },
   {
     label: 'Wikipedia Race',
@@ -224,6 +248,7 @@ export const ROUND_TEMPLATES: readonly RoundTemplateConfig[] = [
     scenarioPrompt: 'Van "Pannenkoek" naar "Kwantummechanica" — vul je stappen in!',
     rules: 'Geen Ctrl+F en geen zoekbalk gebruiken.',
     durationSeconds: 180,
+    pointsMultiplier: 1,
   },
 ]
 
@@ -236,6 +261,9 @@ export function getActivityBadgeStyle(item: {
   }
   if (item.type === 'POWERUP') {
     return { label: 'POWERUP', badgeClass: 'gd-badge-lime', toneClass: 'tone-powerup' }
+  }
+  if (item.type === 'UNDO') {
+    return { label: 'UNDO', badgeClass: 'gd-badge-muted', toneClass: 'tone-round' }
   }
   if (item.type === 'ROUND') {
     return { label: 'RONDE', badgeClass: 'gd-badge-emerald', toneClass: 'tone-round' }

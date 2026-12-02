@@ -30,6 +30,21 @@ const podium = computed(() => leaderboard.value.slice(0, 3))
 const others = computed(() => leaderboard.value.slice(3, 10))
 const highlights = computed(() => activityFeed.value.slice(0, 6))
 
+const activeMultiplier = computed(() => {
+  const raw = activeRound.value?.pointsMultiplier ?? activeRound.value?.multiplier ?? 1
+  return Number.isFinite(Number(raw)) ? Number(raw) : 1
+})
+
+const progressBadgeText = computed(() => {
+  const r = activeRound.value
+  if (!r) return null
+  const total = r.totalPlayers ?? leaderboard.value.filter((p) => p.role !== 'HOST').length
+  if (!total) return null
+  const submitted = r.submissionCount ?? roundStandings.value.length
+  if (submitted <= 0 && (!r.builtInType || r.builtInType === 'NONE')) return null
+  return `${Math.min(submitted, total)} van ${total} spelers`
+})
+
 function triggerFlash() {
   flashActive.value = false
   if (flashTimer !== null) window.clearTimeout(flashTimer)
@@ -128,7 +143,13 @@ onUnmounted(() => {
           >
             {{ formatBuiltInType(activeRound.builtInType) }}
           </span>
+          <span v-if="activeMultiplier > 1" class="gd-badge gd-badge-amber">
+            {{ activeMultiplier === 2 ? 'Dubbele Punten (2x)' : `${activeMultiplier}x Punten` }}
+          </span>
           <RoundTimerBadge :round="activeRound" />
+          <span v-if="progressBadgeText" class="gd-badge gd-badge-lime mono">
+            {{ progressBadgeText }}
+          </span>
         </div>
         <h1 class="spotlight-title">{{ activeRound.title }}</h1>
         <p v-if="activeRound.scenarioPrompt || activeRound.description" class="spotlight-desc">

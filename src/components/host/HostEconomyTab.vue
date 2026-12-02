@@ -7,12 +7,18 @@ import {
   type PowerupPresetConfig,
 } from '@/config/gameModules'
 import { getReadableApiError } from '@/services/apiClient'
-import { adjustPlayerPoints, sendPowerupOrSabotage } from '@/services/hostApi'
-import type { HostPlayerRecord, Round } from '@/types/gameday'
+import {
+  adjustPlayerPoints,
+  sendPowerupOrSabotage,
+  undoHostActivity,
+} from '@/services/hostApi'
+import type { ActivityItem, HostPlayerRecord, Round } from '@/types/gameday'
+import { formatRelativeTime, formatSignedPoints } from '@/utils/formatters'
 
 const props = defineProps<{
   players: HostPlayerRecord[]
   rounds?: Round[]
+  activities?: ActivityItem[]
 }>()
 
 const emit = defineEmits<{
@@ -28,6 +34,12 @@ const selectablePlayers = computed(() =>
 
 const activeRound = computed(
   () => props.rounds?.find((r) => r.status === 'ACTIVE') ?? null,
+)
+
+const recentUndoableActivities = computed(() =>
+  (props.activities ?? [])
+    .filter((item) => !item.undone && item.type !== 'UNDO' && item.type !== 'ROUND')
+    .slice(0, 6),
 )
 
 watch(
@@ -48,6 +60,9 @@ const selectedPlayer = computed(
 const customPointsDelta = ref<number>(10)
 const pointsReason = ref('')
 const busyPoints = ref(false)
+
+// Undo state
+const busyUndoId = ref<string | null>(null)
 
 // Snelle Ronde-Ranking Uitdeling (1e / 2e / 3e / 4e plaats)
 const rankingSlots = reactive<string[]>(['', '', '', ''])
@@ -89,6 +104,25 @@ function applyQuickTwistTemplate(template: {
   quickActionTarget.value = template.target
   quickActionIsSabotage.value = template.isSabotage
   quickActionAttachBadge.value = template.attachBadge
+}
+
+async function handleUndo(activityId?: string) {
+  const key = activityId ?? '__LAST__'
+  if (busyUndoId.value) return
+  busyUndoId.value = key
+  try {
+    await undoHostActivity(activityId)
+    emit(
+      'updated',
+      activityId
+        ? 'Actie succesvol ongedaan gemaakt (rollback).'
+        : 'Laatste host-actie succesvol ongedaan gemaakt!',
+    )
+  } catch (err) {
+    emit('error', getReadableApiError(err, 'Ongedaan maken mislukt.'))
+  } finally {
+    busyUndoId.value = null
+  }
 }
 
 async function handlePoints(delta: number) {
@@ -618,6 +652,60 @@ async function handleRunQuickAction() {
         </div>
       </form>
     </section>
+
+    <!-- Undo / Rollback -->
+    <section class="gd-card gd-card-pad undo-card">
+      <div class="action-head">
+        <div>
+          <h3>Laatste Acties &amp; Undo / Rollback</h3>
+          <p class="panel-sub">
+            Foutje gemaakt bij punten of een powerup? Draai de laatste actie of een recente boeking direct terug.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          class="gd-btn gd-btn-sm gd-btn-amber"
+          :disabled="busyUndoId !== null"
+          @click="handleUndo()"
+        >
+          {{ busyUndoId === '__LAST__' ? 'Terugdraaien...' : 'Laatste Actie Ongedaan Maken' }}
+        </button>
+      </div>
+
+      <div v-if="recentUndoableActivities.length === 0" class="empty-inline">
+        Nog geen recente punten- of powerup-acties om terug te draaien.
+      </div>
+
+      <div v-else class="undo-list">
+        <div v-for="item in recentUndoableActivities" :key="item.id" class="undo-row">
+          <div class="undo-main">
+            <div class="undo-top">
+              <span class="gd-badge gd-badge-muted">{{ item.type }}</span>
+              <strong v-if="item.playerName" class="undo-player">{{ item.playerName }}</strong>
+              <span
+                v-if="typeof item.deltaPoints === 'number' && item.deltaPoints !== 0"
+                class="mono undo-delta"
+                :class="item.deltaPoints > 0 ? 'is-pos' : 'is-neg'"
+              >
+                {{ formatSignedPoints(item.deltaPoints) }} pt
+              </span>
+              <span class="undo-time">{{ formatRelativeTime(item.createdAt) }}</span>
+            </div>
+            <p class="undo-msg">{{ item.message }}</p>
+          </div>
+
+          <button
+            type="button"
+            class="gd-btn gd-btn-sm"
+            :disabled="busyUndoId !== null"
+            @click="handleUndo(item.id)"
+          >
+            {{ busyUndoId === item.id ? 'Bezig...' : 'Undo' }}
+          </button>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -851,5 +939,71 @@ async function handleRunQuickAction() {
 .form-footer {
   display: flex;
   justify-content: flex-end;
+}
+
+.undo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.undo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.undo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-md);
+  background: #f5fcf8;
+  border: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.undo-main {
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.undo-top {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.undo-player {
+  font-size: 0.88rem;
+  color: var(--text-primary);
+}
+
+.undo-delta {
+  font-size: 0.82rem;
+  font-weight: 800;
+}
+
+.undo-delta.is-pos {
+  color: var(--accent-primary);
+}
+
+.undo-delta.is-neg {
+  color: var(--accent-amber);
+}
+
+.undo-time {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.undo-msg {
+  font-size: 0.86rem;
+  color: var(--text-secondary);
 }
 </style>

@@ -1,25 +1,30 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
 import HostEconomyTab from '@/components/host/HostEconomyTab.vue'
 import HostPlayersTab from '@/components/host/HostPlayersTab.vue'
 import HostRoundsTab from '@/components/host/HostRoundsTab.vue'
 import HostSubmissionsTab from '@/components/host/HostSubmissionsTab.vue'
 import { ApiError, getReadableApiError } from '@/services/apiClient'
-import { fetchHostPlayers, fetchHostRounds } from '@/services/hostApi'
-import type { HostPlayerRecord, Round } from '@/types/gameday'
+import { fetchHostActivities, fetchHostPlayers, fetchHostRounds } from '@/services/hostApi'
+import type { ActivityItem, HostPlayerRecord, Round } from '@/types/gameday'
 
 type HostTab = 'economy' | 'rounds' | 'submissions' | 'players'
 
 const activeTab = ref<HostTab>('economy')
 const players = ref<HostPlayerRecord[]>([])
 const rounds = ref<Round[]>([])
+const activities = ref<ActivityItem[]>([])
 const loading = ref(true)
 const refreshing = ref(false)
 const toastMessage = ref<string | null>(null)
 const errorMessage = ref<string | null>(null)
+const copiedType = ref<'public' | 'stream' | null>(null)
 
 let toastTimerId: number | null = null
+let copyTimerId: number | null = null
+
+const activeRound = computed(() => rounds.value.find((r) => r.status === 'ACTIVE') ?? null)
 
 function showToast(message: string) {
   toastMessage.value = message
@@ -34,15 +39,44 @@ function showError(message: string) {
   errorMessage.value = message
 }
 
+async function copyShareLink(kind: 'public' | 'stream') {
+  if (typeof window === 'undefined') return
+  const path =
+    kind === 'stream'
+      ? '/stream'
+      : activeRound.value
+        ? `/game/${encodeURIComponent(activeRound.value.id)}`
+        : '/public/game'
+  const url = `${window.location.origin}${path}`
+
+  try {
+    await navigator.clipboard.writeText(url)
+    copiedType.value = kind
+    if (copyTimerId !== null) window.clearTimeout(copyTimerId)
+    copyTimerId = window.setTimeout(() => {
+      copiedType.value = null
+    }, 2200)
+    showToast(
+      kind === 'stream'
+        ? `Stream-link gekopieerd: ${url}`
+        : `Publieke kijk-link gekopieerd: ${url}`,
+    )
+  } catch {
+    showError('Kon link niet naar klembord kopiëren.')
+  }
+}
+
 async function loadHostData() {
   refreshing.value = true
   try {
-    const [playerList, roundList] = await Promise.all([
+    const [playerList, roundList, activityList] = await Promise.all([
       fetchHostPlayers(),
       fetchHostRounds(),
+      fetchHostActivities().catch(() => [] as ActivityItem[]),
     ])
     players.value = playerList
     rounds.value = roundList
+    activities.value = activityList
     errorMessage.value = null
   } catch (err) {
     if (err instanceof ApiError && err.isSessionExpired) return
@@ -64,6 +98,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (toastTimerId !== null) window.clearTimeout(toastTimerId)
+  if (copyTimerId !== null) window.clearTimeout(copyTimerId)
 })
 </script>
 
@@ -85,18 +120,36 @@ onUnmounted(() => {
         </div>
         <h1>GameDay™ Regiekamer</h1>
         <p class="host-sub">
-          Beheer live punten, ranking-uitslagen, snelle acties, minigames, live inzendingen, wachtwoorden en geheime opdrachten.
+          Beheer live punten, ranking-uitslagen, undo/rollback, minigames, multipliers, live inzendingen en spelersaccounts.
         </p>
       </div>
 
-      <button
-        type="button"
-        class="gd-btn gd-btn-sm"
-        :disabled="refreshing"
-        @click="loadHostData"
-      >
-        {{ refreshing ? 'Verversen...' : 'Ververs Alles' }}
-      </button>
+      <div class="host-header-actions">
+        <button
+          type="button"
+          class="gd-btn gd-btn-sm gd-btn-lime"
+          @click="copyShareLink('public')"
+        >
+          {{ copiedType === 'public' ? 'Public Link Gekopieerd!' : 'Kopieer Public Link' }}
+        </button>
+
+        <button
+          type="button"
+          class="gd-btn gd-btn-sm gd-btn-primary"
+          @click="copyShareLink('stream')"
+        >
+          {{ copiedType === 'stream' ? 'Stream Link Gekopieerd!' : 'Kopieer Stream Link' }}
+        </button>
+
+        <button
+          type="button"
+          class="gd-btn gd-btn-sm"
+          :disabled="refreshing"
+          @click="loadHostData"
+        >
+          {{ refreshing ? 'Verversen...' : 'Ververs Alles' }}
+        </button>
+      </div>
     </section>
 
     <div v-if="toastMessage" class="gd-alert gd-alert-emerald" role="status">
@@ -114,7 +167,7 @@ onUnmounted(() => {
         :class="{ 'is-active': activeTab === 'economy' }"
         @click="activeTab = 'economy'"
       >
-        1. Punten, Ranking & Snelle Acties
+        1. Punten, Ranking & Undo
       </button>
       <button
         type="button"
@@ -122,7 +175,7 @@ onUnmounted(() => {
         :class="{ 'is-active': activeTab === 'rounds' }"
         @click="activeTab = 'rounds'"
       >
-        2. Rondes & Minigames
+        2. Rondes, Timers & Multiplier
       </button>
       <button
         type="button"
@@ -152,6 +205,7 @@ onUnmounted(() => {
         v-if="activeTab === 'economy'"
         :players="players"
         :rounds="rounds"
+        :activities="activities"
         @updated="handleTabUpdated"
         @error="showError"
       />
@@ -216,6 +270,13 @@ onUnmounted(() => {
 .host-sub {
   color: var(--text-secondary);
   font-size: 0.92rem;
+}
+
+.host-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
 }
 
 .host-tabs {

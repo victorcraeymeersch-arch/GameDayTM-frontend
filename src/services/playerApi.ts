@@ -1,4 +1,5 @@
 import { apiRequest } from '@/services/apiClient'
+import { normalizeRound } from '@/services/publicApi'
 import type {
   ActivityItem,
   PlayerDashboardData,
@@ -23,9 +24,12 @@ interface RawPlayerDashboard {
   mySubmission?: RoundSubmission | null
   submission?: RoundSubmission | null
   roundStandings?: RoundStandingEntry[]
+  roundLeaderboard?: RoundStandingEntry[]
   recentActivity?: ActivityItem[]
   activities?: ActivityItem[]
   powerups?: PlayerDashboardData['powerups']
+  submissionCount?: number | null
+  totalPlayers?: number | null
 }
 
 export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
@@ -37,6 +41,8 @@ export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
 
   const safeRaw = raw ?? {}
   const rawPlayer = safeRaw.player ?? safeRaw.user ?? safeRaw
+  const activeRound = normalizeRound(safeRaw.activeRound ?? null)
+  const rawStandings = safeRaw.roundStandings ?? safeRaw.roundLeaderboard ?? []
 
   return {
     player: {
@@ -49,15 +55,17 @@ export async function fetchPlayerDashboard(): Promise<PlayerDashboardData> {
       secretMission: rawPlayer?.secretMission ?? null,
       secretMissionStatus: rawPlayer?.secretMissionStatus ?? 'ACTIVE',
     },
-    activeRound: safeRaw.activeRound ?? null,
+    activeRound,
     mySubmission: safeRaw.mySubmission ?? safeRaw.submission ?? null,
-    roundStandings: Array.isArray(safeRaw.roundStandings) ? safeRaw.roundStandings : [],
+    roundStandings: Array.isArray(rawStandings) ? rawStandings : [],
     recentActivity: Array.isArray(safeRaw.recentActivity)
       ? safeRaw.recentActivity
       : Array.isArray(safeRaw.activities)
         ? safeRaw.activities
         : [],
     powerups: Array.isArray(safeRaw.powerups) ? safeRaw.powerups : [],
+    submissionCount: safeRaw.submissionCount ?? activeRound?.submissionCount ?? null,
+    totalPlayers: safeRaw.totalPlayers ?? activeRound?.totalPlayers ?? null,
   }
 }
 

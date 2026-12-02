@@ -32,6 +32,20 @@ const showBuiltInModule = computed(
       Boolean(sanitizeSafeUrl(activeRound.value?.embedUrl))),
 )
 
+const participantProgress = computed(() => {
+  const r = activeRound.value
+  if (!r) return null
+  const total = r.totalPlayers ?? dashboard.value?.totalPlayers
+  const submitted =
+    r.submissionCount ??
+    dashboard.value?.submissionCount ??
+    (roundStandings.value.length > 0 ? roundStandings.value.length : null)
+  if (total && total > 0 && submitted !== null && submitted !== undefined) {
+    return { submitted: Number(submitted), total: Number(total) }
+  }
+  return null
+})
+
 function missionBadgeClass(status: SecretMissionStatus | undefined): string {
   if (status === 'COMPLETED') return 'gd-badge-lime'
   if (status === 'FAILED') return 'gd-badge-danger'
@@ -175,6 +189,7 @@ function handleSubmissionSaved(saved: RoundSubmission) {
       <!-- Actieve Ronde -->
       <ActiveRoundBanner
         :round="activeRound"
+        :participant-progress="participantProgress"
         :show-dashboard-link="false"
         :show-spectator-link="true"
         :loading="loading"

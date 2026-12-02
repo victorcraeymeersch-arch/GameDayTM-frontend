@@ -1,5 +1,7 @@
 import { ApiError, apiRequest } from '@/services/apiClient'
+import { fetchPublicOverview, normalizeRound } from '@/services/publicApi'
 import type {
+  ActivityItem,
   AdjustPointsPayload,
   CreatePlayerPayload,
   GradeSubmissionPayload,
@@ -17,6 +19,11 @@ export interface HostOverviewData {
   rounds: Round[]
   submissions: RoundSubmission[]
 }
+
+const unsupportedHostEndpoints = new Set<string>()
+let preferredPasswordRouteIndex: number | null = null
+let preferredDeleteRouteIndex: number | null = null
+let preferredUndoRouteIndex: number | null = null
 
 export async function adjustPlayerPoints(payload: AdjustPointsPayload): Promise<unknown> {
   return apiRequest('/api/host/points', {
@@ -48,16 +55,110 @@ export async function sendPowerupOrSabotage(payload: SendPowerupPayload): Promis
   })
 }
 
+export async function fetchHostActivities(): Promise<ActivityItem[]> {
+  if (!unsupportedHostEndpoints.has('/api/host/activities')) {
+    try {
+      const res = await apiRequest<ActivityItem[] | { activities?: ActivityItem[]; activityFeed?: ActivityItem[] } | null>(
+        '/api/host/activities',
+        {
+          method: 'GET',
+          auth: true,
+          trackHealth: false,
+        },
+      )
+      if (res) {
+        const list = Array.isArray(res) ? res : (res.activities ?? res.activityFeed ?? [])
+        return [...list].sort(
+          (a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0),
+        )
+      }
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+        unsupportedHostEndpoints.add('/api/host/activities')
+      } else {
+        throw err
+      }
+    }
+  }
+
+  const overview = await fetchPublicOverview()
+  return overview.activityFeed
+}
+
+export async function undoHostActivity(activityId?: string): Promise<unknown> {
+  if (activityId) {
+    const specificUrl = `/api/host/activities/${encodeURIComponent(activityId)}/undo`
+    if (!unsupportedHostEndpoints.has(specificUrl)) {
+      try {
+        return await apiRequest(specificUrl, {
+          method: 'POST',
+          auth: true,
+        })
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          unsupportedHostEndpoints.add(specificUrl)
+        } else {
+          throw err
+        }
+      }
+    }
+  }
+
+  const candidates: Array<{ path: string; method: 'POST' | 'DELETE' }> = [
+    { path: '/api/host/undo', method: 'POST' },
+    { path: '/api/host/points/undo', method: 'POST' },
+    { path: '/api/host/actions/undo-last', method: 'POST' },
+  ]
+
+  const order =
+    preferredUndoRouteIndex !== null
+      ? [
+          preferredUndoRouteIndex,
+          ...candidates.map((_, i) => i).filter((i) => i !== preferredUndoRouteIndex),
+        ]
+      : candidates.map((_, i) => i)
+
+  let lastError: unknown
+  for (const idx of order) {
+    const candidate = candidates[idx]
+    if (!candidate || unsupportedHostEndpoints.has(`${candidate.method}:${candidate.path}`)) continue
+
+    try {
+      const res = await apiRequest(candidate.path, {
+        method: candidate.method,
+        auth: true,
+        body: activityId ? { activityId } : {},
+      })
+      preferredUndoRouteIndex = idx
+      return res
+    } catch (err) {
+      lastError = err
+      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+        unsupportedHostEndpoints.add(`${candidate.method}:${candidate.path}`)
+        continue
+      }
+      throw err
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Undo-actie wordt niet ondersteund door deze backend-versie.')
+}
+
 export async function fetchHostRounds(): Promise<Round[]> {
   const res = await apiRequest<Round[] | { rounds?: Round[] } | null>('/api/host/rounds', {
     method: 'GET',
     auth: true,
   })
   if (!res) return []
-  return Array.isArray(res) ? res : Array.isArray(res.rounds) ? res.rounds : []
+  const list = Array.isArray(res) ? res : Array.isArray(res.rounds) ? res.rounds : []
+  return list.map((r) => normalizeRound(r) as Round)
 }
 
 export async function createHostRound(payload: UpsertRoundPayload): Promise<Round> {
+  const multiplier = payload.pointsMultiplier ?? payload.multiplier ?? 1
+  const rulesText = payload.rules?.trim() || payload.instructions?.trim() || null
   return apiRequest<Round>('/api/host/rounds', {
     method: 'POST',
     auth: true,
@@ -66,8 +167,11 @@ export async function createHostRound(payload: UpsertRoundPayload): Promise<Roun
       externalUrl: payload.externalUrl?.trim() || null,
       embedUrl: payload.embedUrl?.trim() || null,
       scenarioPrompt: payload.scenarioPrompt?.trim() || null,
-      rules: payload.rules?.trim() || null,
+      rules: rulesText,
+      instructions: rulesText,
       durationSeconds: payload.durationSeconds ?? null,
+      pointsMultiplier: multiplier,
+      multiplier,
       builtInType: payload.builtInType || 'NONE',
     },
   })
@@ -77,10 +181,22 @@ export async function updateHostRound(
   roundId: string,
   payload: Partial<UpsertRoundPayload>,
 ): Promise<Round> {
+  const multiplier = payload.pointsMultiplier ?? payload.multiplier
+  const rulesText =
+    payload.rules !== undefined
+      ? payload.rules?.trim() || null
+      : payload.instructions !== undefined
+        ? payload.instructions?.trim() || null
+        : undefined
+
   return apiRequest<Round>(`/api/host/rounds/${encodeURIComponent(roundId)}`, {
     method: 'PATCH',
     auth: true,
-    body: payload,
+    body: {
+      ...payload,
+      ...(rulesText !== undefined ? { rules: rulesText, instructions: rulesText } : {}),
+      ...(multiplier !== undefined ? { pointsMultiplier: multiplier, multiplier } : {}),
+    },
   })
 }
 
@@ -164,14 +280,26 @@ export async function resetPlayerPassword(payload: ResetPasswordPayload): Promis
     { path: `/api/host/players/${encodedId}`, method: 'PATCH' },
   ]
 
+  const order =
+    preferredPasswordRouteIndex !== null
+      ? [
+          preferredPasswordRouteIndex,
+          ...candidates.map((_, i) => i).filter((i) => i !== preferredPasswordRouteIndex),
+        ]
+      : candidates.map((_, i) => i)
+
   let lastError: unknown
-  for (const candidate of candidates) {
+  for (const idx of order) {
+    const candidate = candidates[idx]
+    if (!candidate) continue
     try {
-      return await apiRequest(candidate.path, {
+      const res = await apiRequest(candidate.path, {
         method: candidate.method,
         auth: true,
         body,
       })
+      preferredPasswordRouteIndex = idx
+      return res
     } catch (err) {
       lastError = err
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
@@ -188,13 +316,24 @@ export async function deleteHostPlayer(userId: string): Promise<void> {
   const encodedId = encodeURIComponent(userId)
   const candidates = [`/api/host/players/${encodedId}`, `/api/host/users/${encodedId}`]
 
+  const order =
+    preferredDeleteRouteIndex !== null
+      ? [
+          preferredDeleteRouteIndex,
+          ...candidates.map((_, i) => i).filter((i) => i !== preferredDeleteRouteIndex),
+        ]
+      : candidates.map((_, i) => i)
+
   let lastError: unknown
-  for (const path of candidates) {
+  for (const idx of order) {
+    const path = candidates[idx]
+    if (!path) continue
     try {
       await apiRequest(path, {
         method: 'DELETE',
         auth: true,
       })
+      preferredDeleteRouteIndex = idx
       return
     } catch (err) {
       lastError = err

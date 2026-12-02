@@ -22,7 +22,10 @@ export type BuiltInRoundType =
   | 'HOT_TAKE_VOTE'
   | 'TRIVIA'
   | 'REACTION_TEST'
+  | 'REACTION_SCORE'
   | 'NUMBER_DUEL'
+  | 'EMBED_URL'
+  | 'CUSTOM'
   | (string & {})
 
 export type ActivityType =
@@ -32,6 +35,7 @@ export type ActivityType =
   | 'ROUND'
   | 'MISSION'
   | 'SUBMISSION'
+  | 'UNDO'
   | (string & {})
 
 export interface AuthUser {
@@ -72,9 +76,17 @@ export interface Round {
   builtInType?: BuiltInRoundType | null
   scenarioPrompt?: string | null
   rules?: string | null
+  instructions?: string | null
   durationSeconds?: number | null
+  remainingSeconds?: number | null
   startedAt?: string | null
   endsAt?: string | null
+  pointsMultiplier?: number | null
+  multiplier?: number | null
+  submissionCount?: number | null
+  submittedCount?: number | null
+  totalPlayers?: number | null
+  participantCount?: number | null
   autoScoreMode?: string | null
   order?: number
   createdAt?: string
@@ -98,6 +110,7 @@ export interface LeaderboardPlayer {
   previousRank?: number | null
   trendDelta?: number | null
   roundPoints?: number | null
+  activeRoundPoints?: number | null
   role?: UserRole
   activePowerups?: PowerupBadge[]
 }
@@ -108,6 +121,7 @@ export interface RoundStandingEntry {
   displayName: string
   rank: number
   score: number
+  activeRoundPoints?: number | null
   metricLabel?: string | null
   note?: string | null
   status?: string | null
@@ -125,6 +139,8 @@ export interface ActivityItem {
   powerupName?: string | null
   roundId?: string | null
   roundTitle?: string | null
+  canUndo?: boolean
+  undone?: boolean
   createdAt: string
 }
 
@@ -134,6 +150,8 @@ export interface PublicOverviewResponse {
   leaderboard: LeaderboardPlayer[]
   roundStandings: RoundStandingEntry[]
   activityFeed: ActivityItem[]
+  submissionCount?: number | null
+  totalPlayers?: number | null
   serverTime?: string
 }
 
@@ -144,6 +162,8 @@ export interface PublicGameDetailResponse {
   leaderboard: LeaderboardPlayer[]
   publicSubmissions: RoundSubmission[]
   activityFeed: ActivityItem[]
+  submissionCount?: number | null
+  totalPlayers?: number | null
 }
 
 export interface RoundSubmission {
@@ -176,6 +196,8 @@ export interface PlayerDashboardData {
   roundStandings: RoundStandingEntry[]
   recentActivity: ActivityItem[]
   powerups?: PowerupBadge[]
+  submissionCount?: number | null
+  totalPlayers?: number | null
 }
 
 export interface HostPlayerRecord {
@@ -214,7 +236,10 @@ export interface UpsertRoundPayload {
   builtInType?: BuiltInRoundType | null
   scenarioPrompt?: string | null
   rules?: string | null
+  instructions?: string | null
   durationSeconds?: number | null
+  pointsMultiplier?: number | null
+  multiplier?: number | null
 }
 
 export interface GradeSubmissionPayload {

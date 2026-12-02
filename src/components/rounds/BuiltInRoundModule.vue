@@ -9,7 +9,7 @@ import { getReadableApiError } from '@/services/apiClient'
 import { submitRoundEntry } from '@/services/playerApi'
 import type { Round, RoundSubmission } from '@/types/gameday'
 import { formatRelativeTime } from '@/utils/formatters'
-import { parseSubmissionMetrics } from '@/utils/minigameScoring'
+import { isReactionRoundType, parseSubmissionMetrics } from '@/utils/minigameScoring'
 import { sanitizeSafeUrl } from '@/utils/urlSafety'
 
 const props = defineProps<{
@@ -34,7 +34,11 @@ const safeExternalUrl = computed(() => sanitizeSafeUrl(props.round.externalUrl))
 
 const parsedExisting = computed(() =>
   props.submission
-    ? parseSubmissionMetrics(props.submission.content, props.round.builtInType)
+    ? parseSubmissionMetrics(
+        props.submission.content,
+        props.round.builtInType,
+        props.submission.scoreMetric,
+      )
     : null,
 )
 
@@ -155,7 +159,7 @@ function handleTextSubmit() {
 
     <!-- Modulaire minigame-router -->
     <ReactionMinigame
-      v-if="builtInType === 'REACTION_TEST'"
+      v-if="isReactionRoundType(builtInType)"
       :key="round.id"
       :submitting="submitting"
       :initial-ms="parsedExisting?.numericValue ?? null"

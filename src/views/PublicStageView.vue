@@ -45,6 +45,22 @@ const upcomingRound = computed(
   () => rounds.value.find((round) => round.status === 'UPCOMING') ?? null,
 )
 
+const participantProgress = computed(() => {
+  const round = activeRound.value
+  if (!round) return null
+  const total =
+    round.totalPlayers ??
+    leaderboard.value.filter((p) => p.role !== 'HOST').length
+  if (!total) return null
+  const submitted =
+    round.submissionCount ??
+    roundStandings.value.length
+  if (submitted <= 0 && (!round.builtInType || round.builtInType === 'NONE')) {
+    return null
+  }
+  return { submitted, total }
+})
+
 function triggerFlash() {
   feedFlashActive.value = false
   if (flashTimer !== null) window.clearTimeout(flashTimer)
@@ -181,6 +197,7 @@ onUnmounted(() => {
     <ActiveRoundBanner
       :round="activeRound"
       :upcoming-round="upcomingRound"
+      :participant-progress="participantProgress"
       :show-dashboard-link="true"
       :show-spectator-link="true"
       :loading="isLoadingInitial"

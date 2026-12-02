@@ -43,6 +43,7 @@ const form = reactive<{
   scenarioPrompt: string
   rules: string
   durationSeconds: number | null
+  pointsMultiplier: number
 }>({
   title: '',
   categorySelect: 'MINIGAME',
@@ -56,6 +57,7 @@ const form = reactive<{
   scenarioPrompt: '',
   rules: '',
   durationSeconds: 120,
+  pointsMultiplier: 1,
 })
 
 const resolvedCategory = computed<RoundCategory>(() => {
@@ -86,6 +88,7 @@ function resetForm() {
   form.scenarioPrompt = ''
   form.rules = ''
   form.durationSeconds = 120
+  form.pointsMultiplier = 1
 }
 
 function applyTemplate(tpl: RoundTemplateConfig) {
@@ -112,6 +115,7 @@ function applyTemplate(tpl: RoundTemplateConfig) {
   form.scenarioPrompt = tpl.scenarioPrompt
   form.rules = tpl.rules
   form.durationSeconds = tpl.durationSeconds ?? 120
+  form.pointsMultiplier = tpl.pointsMultiplier ?? 1
   form.status = 'ACTIVE'
 }
 
@@ -141,8 +145,9 @@ function startEdit(round: Round) {
   form.externalUrl = round.externalUrl ?? ''
   form.embedUrl = round.embedUrl ?? ''
   form.scenarioPrompt = round.scenarioPrompt ?? ''
-  form.rules = round.rules ?? ''
+  form.rules = round.rules ?? round.instructions ?? ''
   form.durationSeconds = round.durationSeconds ?? null
+  form.pointsMultiplier = Number(round.pointsMultiplier ?? round.multiplier ?? 1) || 1
 }
 
 async function handleSubmit() {
@@ -161,6 +166,8 @@ async function handleSubmit() {
 
   saving.value = true
   try {
+    const multiplier = Math.max(1, Number(form.pointsMultiplier) || 1)
+    const rulesText = form.rules.trim() || null
     const payload = {
       title: form.title.trim(),
       category: resolvedCategory.value,
@@ -170,9 +177,12 @@ async function handleSubmit() {
       embedUrl: cleanEmbed || null,
       builtInType: resolvedBuiltInType.value || 'NONE',
       scenarioPrompt: form.scenarioPrompt.trim() || null,
-      rules: form.rules.trim() || null,
+      rules: rulesText,
+      instructions: rulesText,
       durationSeconds:
         form.durationSeconds && form.durationSeconds > 0 ? Number(form.durationSeconds) : null,
+      pointsMultiplier: multiplier,
+      multiplier,
     }
 
     if (editingRoundId.value) {
@@ -280,7 +290,7 @@ function statusBadgeClass(status: RoundStatus): string {
           />
         </div>
 
-        <div class="form-grid-3">
+        <div class="form-grid-4">
           <div class="gd-field">
             <label class="gd-label" for="round-status">Status</label>
             <select id="round-status" v-model="form.status" class="gd-select">
@@ -312,6 +322,15 @@ function statusBadgeClass(status: RoundStatus): string {
               class="gd-input mono"
               placeholder="Bijv. 90"
             />
+          </div>
+
+          <div class="gd-field">
+            <label class="gd-label" for="round-multiplier">Punten Multiplier</label>
+            <select id="round-multiplier" v-model.number="form.pointsMultiplier" class="gd-select">
+              <option :value="1">1x (Normaal)</option>
+              <option :value="2">2x (Dubbele Punten)</option>
+              <option :value="3">3x (Triple / Finale)</option>
+            </select>
           </div>
         </div>
 
@@ -422,6 +441,16 @@ function statusBadgeClass(status: RoundStatus): string {
               >
                 {{ formatBuiltInType(round.builtInType) }}
               </span>
+              <span
+                v-if="(round.pointsMultiplier ?? round.multiplier ?? 1) > 1"
+                class="gd-badge gd-badge-amber"
+              >
+                {{
+                  (round.pointsMultiplier ?? round.multiplier) === 2
+                    ? 'Dubbele Punten (2x)'
+                    : `${round.pointsMultiplier ?? round.multiplier}x Punten`
+                }}
+              </span>
               <span v-if="round.durationSeconds" class="gd-badge gd-badge-muted mono">
                 Timer: {{ formatDurationSeconds(round.durationSeconds) }}
               </span>
@@ -517,16 +546,22 @@ function statusBadgeClass(status: RoundStatus): string {
   gap: 0.85rem;
 }
 
-.form-grid-3 {
+.form-grid-4 {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.85rem;
+}
+
+@media (max-width: 960px) {
+  .form-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 780px) {
   .form-grid-2,
   .form-grid-2-equal,
-  .form-grid-3 {
+  .form-grid-4 {
     grid-template-columns: 1fr;
   }
 }

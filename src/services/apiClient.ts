@@ -207,6 +207,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     if (!response.ok) {
       const errorData = await parseErrorBody(response)
       const isWarmupStatus = response.status === 502 || response.status === 503 || response.status === 504
+      const isServerError = response.status >= 500
 
       if (response.status === 401 && auth) {
         expireSession(SESSION_EXPIRED_MESSAGE)
@@ -221,7 +222,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
         errorData.message ??
           (isWarmupStatus
             ? 'De server wordt opgestart op Render. Probeer het zo opnieuw.'
-            : `API-fout (${response.status})`),
+            : isServerError
+              ? `Tijdelijke serverfout (${response.status}). Polling vertraagt automatisch.`
+              : `API-fout (${response.status})`),
         {
           status: response.status,
           isColdStart: isWarmupStatus,

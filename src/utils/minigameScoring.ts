@@ -8,11 +8,16 @@ export interface ParsedMinigameSubmission {
   cleanText: string
 }
 
+export function isReactionRoundType(builtInType: string | null | undefined): boolean {
+  return builtInType === 'REACTION_TEST' || builtInType === 'REACTION_SCORE'
+}
+
 export function parseSubmissionMetrics(
   content: string,
   builtInType?: string | null,
+  explicitScoreMetric?: number | null,
 ): ParsedMinigameSubmission {
-  const reactionMatch = content.match(/^\[REACTION_MS:\s*(\d+)\]\s*(.*)$/is)
+  const reactionMatch = content.match(/^\[REACTION_(?:MS|SCORE):\s*(\d+)\]\s*(.*)$/is)
   if (reactionMatch) {
     const ms = Number(reactionMatch[1])
     return {
@@ -56,7 +61,15 @@ export function parseSubmissionMetrics(
     }
   }
 
-  if (builtInType === 'REACTION_TEST') {
+  if (isReactionRoundType(builtInType)) {
+    if (explicitScoreMetric !== null && explicitScoreMetric !== undefined) {
+      return {
+        kind: 'REACTION_TEST',
+        numericValue: explicitScoreMetric,
+        badgeLabel: `${explicitScoreMetric} ms`,
+        cleanText: content,
+      }
+    }
     const fallbackMs = content.match(/(\d+)\s*ms/i)
     if (fallbackMs) {
       const ms = Number(fallbackMs[1])
@@ -69,10 +82,42 @@ export function parseSubmissionMetrics(
     }
   }
 
+  if (
+    builtInType === 'NUMBER_DUEL' &&
+    explicitScoreMetric !== null &&
+    explicitScoreMetric !== undefined
+  ) {
+    return {
+      kind: 'NUMBER_DUEL',
+      numericValue: explicitScoreMetric,
+      badgeLabel: `Getal: ${explicitScoreMetric}`,
+      cleanText: content,
+    }
+  }
+
+  if (
+    builtInType === 'WIKIPEDIA_RACE' &&
+    explicitScoreMetric !== null &&
+    explicitScoreMetric !== undefined
+  ) {
+    return {
+      kind: 'WIKIPEDIA_RACE',
+      numericValue: explicitScoreMetric,
+      badgeLabel: `${explicitScoreMetric} stappen`,
+      cleanText: content,
+    }
+  }
+
   return {
     kind: 'TEXT',
-    numericValue: null,
-    badgeLabel: null,
+    numericValue:
+      explicitScoreMetric !== null && explicitScoreMetric !== undefined
+        ? explicitScoreMetric
+        : null,
+    badgeLabel:
+      explicitScoreMetric !== null && explicitScoreMetric !== undefined
+        ? `${explicitScoreMetric}`
+        : null,
     cleanText: content,
   }
 }
@@ -85,7 +130,7 @@ export interface SuggestedScoreResult {
 
 /**
  * Berekent automatisch een puntenvoorstel op basis van het minigame-type
- * (laagste ms bij Reaction Test, minste stappen bij Wikipedia Race, of dichtst bij doelgetal bij Number Duel).
+ * (laagste ms bij Reaction Test/Score, minste stappen bij Wikipedia Race, of dichtst bij doelgetal bij Number Duel).
  */
 export function computeAutoScoreSuggestions(
   submissions: RoundSubmission[],
@@ -97,7 +142,7 @@ export function computeAutoScoreSuggestions(
 
   const parsed = submissions.map((sub) => ({
     sub,
-    meta: parseSubmissionMetrics(sub.content, builtInType),
+    meta: parseSubmissionMetrics(sub.content, builtInType, sub.scoreMetric),
   }))
 
   const ranked = parsed
@@ -115,7 +160,7 @@ export function computeAutoScoreSuggestions(
     ranked.forEach((entry, idx) => {
       const pts = RANKING_POINTS_PRESETS[idx] ?? 5
       let note = `Plaats #${idx + 1}`
-      if (builtInType === 'REACTION_TEST') {
+      if (isReactionRoundType(builtInType)) {
         note = `#${idx + 1} snelste reactie (${entry.meta.numericValue} ms)`
       } else if (builtInType === 'WIKIPEDIA_RACE') {
         note = `#${idx + 1} route (${entry.meta.numericValue} stappen)`

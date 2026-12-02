@@ -135,10 +135,10 @@ function rankMovement(player: LeaderboardPlayer): { text: string; cls: string } 
             {{ rankMovement(player)?.text }}
           </span>
           <span
-            v-else-if="player.roundPoints !== null && player.roundPoints !== undefined && player.roundPoints !== 0"
+            v-else-if="(player.activeRoundPoints ?? player.roundPoints) !== null && (player.activeRoundPoints ?? player.roundPoints) !== undefined && (player.activeRoundPoints ?? player.roundPoints) !== 0"
             class="trend-pill mono trend-up"
           >
-            {{ formatSignedPoints(player.roundPoints) }} ronde
+            {{ formatSignedPoints(player.activeRoundPoints ?? player.roundPoints) }} ronde
           </span>
           <span v-else class="trend-flat">—</span>
         </div>

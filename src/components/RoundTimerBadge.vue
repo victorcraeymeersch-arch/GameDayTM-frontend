@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { Round } from '@/types/gameday'
 import { formatDurationSeconds } from '@/utils/formatters'
 
@@ -8,7 +8,16 @@ const props = defineProps<{
 }>()
 
 const nowMs = ref(Date.now())
+const snapshotAtMs = ref(Date.now())
 let timerId: number | null = null
+
+watch(
+  () => [props.round?.id, props.round?.remainingSeconds, props.round?.endsAt],
+  () => {
+    snapshotAtMs.value = Date.now()
+    nowMs.value = Date.now()
+  },
+)
 
 onMounted(() => {
   timerId = window.setInterval(() => {
@@ -24,20 +33,35 @@ const timerInfo = computed<{ label: string; isUrgent: boolean } | null>(() => {
   const r = props.round
   if (!r || r.status !== 'ACTIVE') return null
 
-  let endMs: number | null = null
   if (r.endsAt) {
-    const parsed = new Date(r.endsAt).getTime()
-    if (!Number.isNaN(parsed)) endMs = parsed
-  } else if (r.startedAt && r.durationSeconds && r.durationSeconds > 0) {
-    const startMs = new Date(r.startedAt).getTime()
-    if (!Number.isNaN(startMs)) endMs = startMs + r.durationSeconds * 1000
+    const endMs = new Date(r.endsAt).getTime()
+    if (!Number.isNaN(endMs)) {
+      const remainingSec = Math.max(0, Math.ceil((endMs - nowMs.value) / 1000))
+      return {
+        label: remainingSec > 0 ? `Tijd over: ${formatDurationSeconds(remainingSec)}` : 'Tijd om!',
+        isUrgent: remainingSec <= 15,
+      }
+    }
   }
 
-  if (endMs !== null) {
-    const remainingSec = Math.max(0, Math.ceil((endMs - nowMs.value) / 1000))
+  if (r.remainingSeconds !== null && r.remainingSeconds !== undefined) {
+    const elapsedSinceSnapshot = Math.max(0, Math.floor((nowMs.value - snapshotAtMs.value) / 1000))
+    const remainingSec = Math.max(0, Math.round(r.remainingSeconds) - elapsedSinceSnapshot)
     return {
       label: remainingSec > 0 ? `Tijd over: ${formatDurationSeconds(remainingSec)}` : 'Tijd om!',
       isUrgent: remainingSec <= 15,
+    }
+  }
+
+  if (r.startedAt && r.durationSeconds && r.durationSeconds > 0) {
+    const startMs = new Date(r.startedAt).getTime()
+    if (!Number.isNaN(startMs)) {
+      const endMs = startMs + r.durationSeconds * 1000
+      const remainingSec = Math.max(0, Math.ceil((endMs - nowMs.value) / 1000))
+      return {
+        label: remainingSec > 0 ? `Tijd over: ${formatDurationSeconds(remainingSec)}` : 'Tijd om!',
+        isUrgent: remainingSec <= 15,
+      }
     }
   }
 
