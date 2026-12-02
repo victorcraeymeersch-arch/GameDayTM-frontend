@@ -1,30 +1,51 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
-import HostEconomyTab from '@/components/host/HostEconomyTab.vue'
-import HostPlayersTab from '@/components/host/HostPlayersTab.vue'
-import HostRoundsTab from '@/components/host/HostRoundsTab.vue'
-import HostSubmissionsTab from '@/components/host/HostSubmissionsTab.vue'
+import HostLiveGamesTab, {
+  type PrefillNewGameData,
+} from '@/components/host/HostLiveGamesTab.vue'
+import HostPlayersManageTab from '@/components/host/HostPlayersManageTab.vue'
+import HostTemplatesArchiveTab from '@/components/host/HostTemplatesArchiveTab.vue'
+import { useSmartPolling } from '@/composables/useSmartPolling'
 import { ApiError, getReadableApiError } from '@/services/apiClient'
-import { fetchHostActivities, fetchHostPlayers, fetchHostRounds } from '@/services/hostApi'
-import type { ActivityItem, HostPlayerRecord, Round } from '@/types/gameday'
+import {
+  fetchGameTemplates,
+  fetchHostActivities,
+  fetchHostPlayers,
+  fetchHostRounds,
+  fetchNameChangeRequests,
+  resolveNameChangeRequest,
+} from '@/services/hostApi'
+import { fetchStreamStatus } from '@/services/publicApi'
+import type {
+  ActivityItem,
+  GameTemplate,
+  HostPlayerRecord,
+  NameChangeRequest,
+  Round,
+} from '@/types/gameday'
 
-type HostTab = 'economy' | 'rounds' | 'submissions' | 'players'
+type HostTab = 'part1' | 'part2' | 'part3'
 
-const activeTab = ref<HostTab>('economy')
+const activeTab = ref<HostTab>('part1')
 const players = ref<HostPlayerRecord[]>([])
 const rounds = ref<Round[]>([])
+const templates = ref<GameTemplate[]>([])
 const activities = ref<ActivityItem[]>([])
+const nameRequests = ref<NameChangeRequest[]>([])
+const streamViewerCount = ref<number>(0)
+
 const loading = ref(true)
-const refreshing = ref(false)
 const toastMessage = ref<string | null>(null)
 const errorMessage = ref<string | null>(null)
-const copiedType = ref<'public' | 'stream' | null>(null)
+const copiedType = ref<'leaderboard' | 'livestream' | null>(null)
+const prefillData = ref<PrefillNewGameData | null>(null)
+
+const dismissNamePopup = ref(false)
+const busyPopupReqId = ref<string | null>(null)
 
 let toastTimerId: number | null = null
 let copyTimerId: number | null = null
-
-const activeRound = computed(() => rounds.value.find((r) => r.status === 'ACTIVE') ?? null)
 
 function showToast(message: string) {
   toastMessage.value = message
@@ -39,16 +60,9 @@ function showError(message: string) {
   errorMessage.value = message
 }
 
-async function copyShareLink(kind: 'public' | 'stream') {
+async function copyShareLink(kind: 'leaderboard' | 'livestream') {
   if (typeof window === 'undefined') return
-  const path =
-    kind === 'stream'
-      ? '/stream'
-      : activeRound.value
-        ? `/game/${encodeURIComponent(activeRound.value.id)}`
-        : '/public/game'
-  const url = `${window.location.origin}${path}`
-
+  const url = `${window.location.origin}${kind === 'livestream' ? '/livestream' : '/'}`
   try {
     await navigator.clipboard.writeText(url)
     copiedType.value = kind
@@ -56,44 +70,95 @@ async function copyShareLink(kind: 'public' | 'stream') {
     copyTimerId = window.setTimeout(() => {
       copiedType.value = null
     }, 2200)
-    showToast(
-      kind === 'stream'
-        ? `Stream-link gekopieerd: ${url}`
-        : `Publieke kijk-link gekopieerd: ${url}`,
-    )
+    showToast(`Link gekopieerd: ${url}`)
   } catch {
-    showError('Kon link niet naar klembord kopiëren.')
+    showError('Kon link niet kopiëren.')
   }
 }
 
-async function loadHostData() {
-  refreshing.value = true
+async function loadTemplates() {
   try {
-    const [playerList, roundList, activityList] = await Promise.all([
+    templates.value = await fetchGameTemplates()
+  } catch {
+    // ignore template load failure
+  }
+}
+
+async function loadHostData(): Promise<boolean> {
+  try {
+    const [playerList, roundList, activityList, tplList, streamInfo] = await Promise.all([
       fetchHostPlayers(),
       fetchHostRounds(),
       fetchHostActivities().catch(() => [] as ActivityItem[]),
+      fetchGameTemplates(),
+      fetchStreamStatus().catch(() => null),
     ])
+
     players.value = playerList
     rounds.value = roundList
     activities.value = activityList
+    templates.value = tplList
+    if (streamInfo) {
+      streamViewerCount.value = streamInfo.viewerCount
+    }
+
+    const reqs = await fetchNameChangeRequests(playerList).catch(() => [] as NameChangeRequest[])
+    if (reqs.length > nameRequests.value.length) {
+      dismissNamePopup.value = false
+    }
+    nameRequests.value = reqs
+
     errorMessage.value = null
+    return true
   } catch (err) {
-    if (err instanceof ApiError && err.isSessionExpired) return
+    if (err instanceof ApiError && err.isSessionExpired) return false
     errorMessage.value = getReadableApiError(err, 'Kon host-gegevens niet laden.')
+    return false
   } finally {
     loading.value = false
-    refreshing.value = false
   }
 }
+
+const { isRunning, triggerNow } = useSmartPolling(loadHostData, {
+  intervalMs: 8_000,
+  maxBackoffMs: 32_000,
+  immediate: true,
+})
 
 function handleTabUpdated(message: string) {
   showToast(message)
   void loadHostData()
 }
 
+function handleReuseInPart1(payload: Omit<PrefillNewGameData, 'nonce'>) {
+  prefillData.value = {
+    ...payload,
+    nonce: Date.now(),
+  }
+  activeTab.value = 'part1'
+  showToast('Gegevens overgenomen in "Direct Nieuwe Game Starten" (kies spelers / roomcode).')
+}
+
+async function handlePopupResolve(req: NameChangeRequest, approve: boolean) {
+  if (busyPopupReqId.value) return
+  busyPopupReqId.value = req.id
+  try {
+    await resolveNameChangeRequest(req, approve)
+    showToast(
+      approve
+        ? `Naamwijziging goedgekeurd: "${req.currentDisplayName}" → "${req.requestedDisplayName}".`
+        : `Naamwijziging van ${req.currentDisplayName} geweigerd.`,
+    )
+    await loadHostData()
+  } catch (err) {
+    showError(getReadableApiError(err, 'Kon naamwijziging niet verwerken.'))
+  } finally {
+    busyPopupReqId.value = null
+  }
+}
+
 onMounted(() => {
-  void loadHostData()
+  void loadTemplates()
 })
 
 onUnmounted(() => {
@@ -105,22 +170,89 @@ onUnmounted(() => {
 <template>
   <main class="container host-page">
     <BackendStatusBanner
-      :retrying="refreshing"
+      :retrying="isRunning"
       :error-message="errorMessage"
-      @retry="loadHostData"
+      @retry="triggerNow"
     />
 
+    <!-- Popup / Melding voor Host bij Naamwijzigingsverzoek -->
+    <div
+      v-if="nameRequests.length > 0 && !dismissNamePopup"
+      class="popup-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Naamwijziging verzoek"
+    >
+      <div class="gd-card gd-card-pad gd-card-amber popup-card">
+        <div class="popup-head">
+          <div>
+            <span class="gd-badge gd-badge-amber">Naamwijziging Verzoek</span>
+            <h3>Een speler wil zijn naam wijzigen</h3>
+          </div>
+          <button
+            type="button"
+            class="gd-btn gd-btn-sm gd-btn-ghost"
+            @click="dismissNamePopup = true"
+          >
+            Later
+          </button>
+        </div>
+
+        <div class="popup-list">
+          <div v-for="req in nameRequests" :key="req.id" class="popup-req-row">
+            <div class="popup-names">
+              <span class="muted-note">Huidig: <strong>{{ req.currentDisplayName }}</strong></span>
+              <span class="arrow">→</span>
+              <span class="new-name">Nieuw: <strong>{{ req.requestedDisplayName }}</strong></span>
+            </div>
+
+            <div class="popup-actions">
+              <button
+                type="button"
+                class="gd-btn gd-btn-sm gd-btn-primary"
+                :disabled="busyPopupReqId !== null"
+                @click="handlePopupResolve(req, true)"
+              >
+                ✓ Goedkeuren
+              </button>
+              <button
+                type="button"
+                class="gd-btn gd-btn-sm gd-btn-danger"
+                :disabled="busyPopupReqId !== null"
+                @click="handlePopupResolve(req, false)"
+              >
+                ✕ Weigeren
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Header Kaart -->
     <section class="gd-card gd-card-pad gd-card-amber host-header-card">
       <div class="host-title-block">
         <div class="host-badges">
-          <span class="gd-badge gd-badge-amber">HOST REGIEKAMER</span>
-          <span class="gd-badge gd-badge-muted mono">
-            {{ players.filter((p) => p.role !== 'HOST').length }} spelers • {{ rounds.length }} rondes
+          <span class="gd-badge gd-badge-amber">HOSTPANEL</span>
+          <span class="gd-badge gd-badge-emerald mono">
+            👁️ {{ streamViewerCount }} live kijkers op /livestream
           </span>
+          <span class="gd-badge gd-badge-muted mono">
+            {{ players.filter((p) => p.role !== 'HOST').length }} spelers • {{ rounds.length }} games
+          </span>
+          <button
+            v-if="nameRequests.length > 0"
+            type="button"
+            class="gd-badge gd-badge-danger clickable-badge"
+            @click="dismissNamePopup = false; activeTab = 'part3'"
+          >
+            🔔 {{ nameRequests.length }} naamverzoek(en)
+          </button>
         </div>
+
         <h1>GameDay™ Regiekamer</h1>
         <p class="host-sub">
-          Beheer live punten, ranking-uitslagen, undo/rollback, minigames, multipliers, live inzendingen en spelersaccounts.
+          Start direct games met links &amp; roomcodes, beheer templates &amp; randomizer, en regel uitnodigingen &amp; spelersdata.
         </p>
       </div>
 
@@ -128,26 +260,26 @@ onUnmounted(() => {
         <button
           type="button"
           class="gd-btn gd-btn-sm gd-btn-lime"
-          @click="copyShareLink('public')"
+          @click="copyShareLink('leaderboard')"
         >
-          {{ copiedType === 'public' ? 'Public Link Gekopieerd!' : 'Kopieer Public Link' }}
+          {{ copiedType === 'leaderboard' ? 'Gekopieerd!' : 'Kopieer Leaderboard Link' }}
         </button>
 
         <button
           type="button"
           class="gd-btn gd-btn-sm gd-btn-primary"
-          @click="copyShareLink('stream')"
+          @click="copyShareLink('livestream')"
         >
-          {{ copiedType === 'stream' ? 'Stream Link Gekopieerd!' : 'Kopieer Stream Link' }}
+          {{ copiedType === 'livestream' ? 'Gekopieerd!' : 'Kopieer LiveStream Link' }}
         </button>
 
         <button
           type="button"
           class="gd-btn gd-btn-sm"
-          :disabled="refreshing"
-          @click="loadHostData"
+          :disabled="isRunning"
+          @click="triggerNow"
         >
-          {{ refreshing ? 'Verversen...' : 'Ververs Alles' }}
+          {{ isRunning ? 'Verversen...' : 'Ververs Alles' }}
         </button>
       </div>
     </section>
@@ -159,74 +291,68 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- Tab Navigatie -->
-    <nav class="host-tabs" aria-label="Host secties">
+    <!-- 3 Duidelijke Hostpanel Delen -->
+    <nav class="host-tabs" aria-label="Hostpanel secties">
       <button
         type="button"
         class="tab-btn"
-        :class="{ 'is-active': activeTab === 'economy' }"
-        @click="activeTab = 'economy'"
+        :class="{ 'is-active': activeTab === 'part1' }"
+        @click="activeTab = 'part1'"
       >
-        1. Punten, Ranking & Undo
+        Deel 1: Lopende Games, Starten &amp; Punten
       </button>
       <button
         type="button"
         class="tab-btn"
-        :class="{ 'is-active': activeTab === 'rounds' }"
-        @click="activeTab = 'rounds'"
+        :class="{ 'is-active': activeTab === 'part2' }"
+        @click="activeTab = 'part2'"
       >
-        2. Rondes, Timers & Multiplier
+        Deel 2: Templates, Randomizer &amp; Archief
       </button>
       <button
         type="button"
         class="tab-btn"
-        :class="{ 'is-active': activeTab === 'submissions' }"
-        @click="activeTab = 'submissions'"
+        :class="{ 'is-active': activeTab === 'part3' }"
+        @click="activeTab = 'part3'"
       >
-        3. Live Meekijken & Auto-Score
-      </button>
-      <button
-        type="button"
-        class="tab-btn"
-        :class="{ 'is-active': activeTab === 'players' }"
-        @click="activeTab = 'players'"
-      >
-        4. Vrienden, Wachtwoorden & Opdrachten
+        Deel 3: Spelers, Uitnodigingen &amp; Naamwijzigingen
       </button>
     </nav>
 
     <section v-if="loading && players.length === 0" class="gd-card gd-card-pad loading-box">
       <span class="gd-spinner" />
-      <span>Host regiekamer laden...</span>
+      <span>Hostpanel laden...</span>
     </section>
 
     <template v-else>
-      <HostEconomyTab
-        v-if="activeTab === 'economy'"
+      <HostLiveGamesTab
+        v-if="activeTab === 'part1'"
         :players="players"
         :rounds="rounds"
+        :templates="templates"
+        :activities="activities"
+        :prefill="prefillData"
+        @updated="handleTabUpdated"
+        @error="showError"
+        @templates-changed="loadTemplates"
+      />
+
+      <HostTemplatesArchiveTab
+        v-else-if="activeTab === 'part2'"
+        :players="players"
+        :rounds="rounds"
+        :templates="templates"
         :activities="activities"
         @updated="handleTabUpdated"
         @error="showError"
+        @templates-changed="loadTemplates"
+        @reuse-in-part1="handleReuseInPart1"
       />
 
-      <HostRoundsTab
-        v-else-if="activeTab === 'rounds'"
-        :rounds="rounds"
-        @updated="handleTabUpdated"
-        @error="showError"
-      />
-
-      <HostSubmissionsTab
-        v-else-if="activeTab === 'submissions'"
-        :rounds="rounds"
-        @updated="handleTabUpdated"
-        @error="showError"
-      />
-
-      <HostPlayersTab
+      <HostPlayersManageTab
         v-else
         :players="players"
+        :name-requests="nameRequests"
         @updated="handleTabUpdated"
         @error="showError"
       />
@@ -236,11 +362,74 @@ onUnmounted(() => {
 
 <style scoped>
 .host-page {
-  padding-top: 1.25rem;
+  padding-top: 1.15rem;
   padding-bottom: 3rem;
   display: flex;
   flex-direction: column;
   gap: 1.15rem;
+}
+
+.popup-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(4, 15, 10, 0.65);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+}
+
+.popup-card {
+  width: 100%;
+  max-width: 520px;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.popup-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.popup-head h3 {
+  margin-top: 0.35rem;
+}
+
+.popup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.popup-req-row {
+  padding: 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.popup-names {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.new-name {
+  color: var(--accent-primary);
+}
+
+.popup-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
 }
 
 .host-header-card {
@@ -259,8 +448,13 @@ onUnmounted(() => {
 
 .host-badges {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.45rem;
   flex-wrap: wrap;
+  align-items: center;
+}
+
+.clickable-badge {
+  cursor: pointer;
 }
 
 .host-title-block h1 {
@@ -302,10 +496,10 @@ onUnmounted(() => {
 }
 
 .tab-btn.is-active {
-  background: #dcfce7;
+  background: var(--badge-emerald-bg);
   border-color: var(--accent-primary);
   color: var(--text-primary);
-  box-shadow: 0 0 0 1px rgba(5, 150, 105, 0.25);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25);
 }
 
 .loading-box {

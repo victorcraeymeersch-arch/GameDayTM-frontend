@@ -1,393 +1,698 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import ActiveRoundBanner from '@/components/ActiveRoundBanner.vue'
+import { computed, onUnmounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
-import RoundStandingsCard from '@/components/RoundStandingsCard.vue'
-import BuiltInRoundModule from '@/components/rounds/BuiltInRoundModule.vue'
+import PointsChart from '@/components/PointsChart.vue'
+import RoundTimerBadge from '@/components/RoundTimerBadge.vue'
 import { useSmartPolling } from '@/composables/useSmartPolling'
+import { getRoundCategoryConfig } from '@/config/gameModules'
 import { ApiError, getReadableApiError } from '@/services/apiClient'
 import { fetchPlayerDashboard } from '@/services/playerApi'
 import { useSession } from '@/services/session'
-import type { PlayerDashboardData, RoundSubmission, SecretMissionStatus } from '@/types/gameday'
-import { formatMissionStatus, isInteractiveBuiltIn } from '@/utils/formatters'
+import type { PlayerDashboardData } from '@/types/gameday'
+import {
+  formatDurationReadable,
+  formatMissionStatus,
+  formatSignedPoints,
+} from '@/utils/formatters'
 import { sanitizeSafeUrl } from '@/utils/urlSafety'
 
-const { user } = useSession()
+const { user: sessionUser, isHost } = useSession()
 
 const dashboard = ref<PlayerDashboardData | null>(null)
 const loading = ref(true)
 const errorMessage = ref<string | null>(null)
-const hideMissionText = ref(false)
+const revealMission = ref(false)
+const copiedField = ref<'roomCode' | 'lobbyUrl' | null>(null)
 
-const playerInfo = computed(() => dashboard.value?.player)
-const activeRound = computed(() => dashboard.value?.activeRound ?? null)
-const mySubmission = computed(() => dashboard.value?.mySubmission ?? null)
-const roundStandings = computed(() => dashboard.value?.roundStandings ?? [])
-const powerups = computed(() => dashboard.value?.powerups ?? [])
-
-const showBuiltInModule = computed(
-  () =>
-    Boolean(activeRound.value) &&
-    (isInteractiveBuiltIn(activeRound.value?.builtInType) ||
-      Boolean(sanitizeSafeUrl(activeRound.value?.embedUrl))),
-)
-
-const participantProgress = computed(() => {
-  const r = activeRound.value
-  if (!r) return null
-  const total = r.totalPlayers ?? dashboard.value?.totalPlayers
-  const submitted =
-    r.submissionCount ??
-    dashboard.value?.submissionCount ??
-    (roundStandings.value.length > 0 ? roundStandings.value.length : null)
-  if (total && total > 0 && submitted !== null && submitted !== undefined) {
-    return { submitted: Number(submitted), total: Number(total) }
-  }
-  return null
-})
-
-function missionBadgeClass(status: SecretMissionStatus | undefined): string {
-  if (status === 'COMPLETED') return 'gd-badge-lime'
-  if (status === 'FAILED') return 'gd-badge-danger'
-  return 'gd-badge-emerald'
-}
+let copyTimerId: number | null = null
 
 async function loadDashboard(): Promise<boolean> {
   try {
-    const data = await fetchPlayerDashboard()
-    dashboard.value = data
+    dashboard.value = await fetchPlayerDashboard()
     errorMessage.value = null
     return true
   } catch (err) {
-    if (err instanceof ApiError && err.isSessionExpired) return true
-    errorMessage.value = getReadableApiError(err, 'Kon dashboard niet ophalen.')
+    if (err instanceof ApiError && err.isSessionExpired) return false
+    errorMessage.value = getReadableApiError(err, 'Kon je SpelersDashboard niet ophalen.')
     return false
   } finally {
     loading.value = false
   }
 }
 
-const { isRunning: refreshing, triggerNow } = useSmartPolling(loadDashboard, {
-  intervalMs: 5000,
-  maxBackoffMs: 24_000,
+const { isRunning, triggerNow } = useSmartPolling(loadDashboard, {
+  intervalMs: 4500,
+  maxBackoffMs: 28_000,
   immediate: true,
 })
 
-function handleSubmissionSaved(saved: RoundSubmission) {
-  if (dashboard.value) {
-    dashboard.value = {
-      ...dashboard.value,
-      mySubmission: saved,
-    }
+const player = computed(() => dashboard.value?.player)
+const activeRound = computed(() => dashboard.value?.activeRound ?? null)
+const safeGameUrl = computed(() =>
+  sanitizeSafeUrl(activeRound.value?.gameUrl ?? activeRound.value?.externalUrl),
+)
+const safeLobbyUrl = computed(() => sanitizeSafeUrl(activeRound.value?.lobbyUrl))
+const multiplierValue = computed(() =>
+  Number(activeRound.value?.pointsMultiplier ?? activeRound.value?.multiplier ?? 1),
+)
+
+const isParticipatingInActiveRound = computed(() => {
+  if (!activeRound.value || !player.value) return false
+  const ids = activeRound.value.participantIds ?? []
+  if (ids.length === 0) return true
+  return ids.includes(player.value.id)
+})
+
+const missionStatusClass = computed(() => {
+  switch (player.value?.secretMissionStatus) {
+    case 'COMPLETED':
+      return 'gd-badge-emerald'
+    case 'FAILED':
+      return 'gd-badge-danger'
+    default:
+      return 'gd-badge-amber'
+  }
+})
+
+async function copyText(text: string | null | undefined, kind: 'roomCode' | 'lobbyUrl') {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedField.value = kind
+    if (copyTimerId !== null) window.clearTimeout(copyTimerId)
+    copyTimerId = window.setTimeout(() => {
+      copiedField.value = null
+    }, 2000)
+  } catch {
+    // ignore clipboard block
   }
 }
+
+onUnmounted(() => {
+  if (copyTimerId !== null) window.clearTimeout(copyTimerId)
+})
 </script>
 
 <template>
   <main class="container player-page">
     <BackendStatusBanner
-      :retrying="refreshing"
+      :retrying="isRunning"
       :error-message="errorMessage"
       @retry="triggerNow"
     />
 
-    <!-- Speler Hero Stats -->
-    <section class="gd-card gd-card-pad player-hero">
+    <!-- Hero Kaart: Naam, Rank, Punten -->
+    <section class="gd-card gd-card-pad gd-card-glow player-hero">
       <div class="hero-identity">
-        <span class="gd-badge gd-badge-emerald">Persoonlijk Spelersdashboard</span>
-        <h1>{{ playerInfo?.displayName || user?.displayName || user?.username }}</h1>
-        <p class="hero-handle">@{{ playerInfo?.username || user?.username }}</p>
+        <div class="hero-badges">
+          <span class="gd-badge gd-badge-emerald">SpelersDashboard</span>
+          <span v-if="player?.playerNumber" class="gd-badge gd-badge-muted mono">
+            Speler {{ player.playerNumber }}
+          </span>
+          <span v-if="isHost" class="gd-badge gd-badge-amber">
+            Host eigen dashboard
+          </span>
+        </div>
+
+        <h1>{{ player?.displayName ?? sessionUser?.displayName ?? 'Speler' }}</h1>
+        <p class="hero-sub">
+          @{{ player?.username ?? sessionUser?.username ?? '...' }}
+          <template v-if="player?.pendingDisplayName">
+            • Aangevraagde naam: <strong>{{ player.pendingDisplayName }}</strong> (wacht op host)
+          </template>
+        </p>
       </div>
 
-      <div class="stats-strip">
+      <div class="hero-stats">
         <div class="stat-tile">
-          <span class="stat-label">Huidige Rank</span>
-          <span class="stat-value mono rank-accent">
-            {{ playerInfo?.rank ? `${playerInfo.rank}e` : '—' }}
-          </span>
+          <span class="stat-label">Plek</span>
+          <strong class="stat-value mono">#{{ player?.rank && player.rank > 0 ? player.rank : '—' }}</strong>
         </div>
 
         <div class="stat-tile">
-          <span class="stat-label">Totale Punten</span>
-          <span class="stat-value mono points-accent">
-            {{ playerInfo?.points ?? user?.points ?? 0 }} ptn
-          </span>
+          <span class="stat-label">Totaal Punten</span>
+          <strong class="stat-value mono accent">{{ player?.points ?? 0 }} pt</strong>
         </div>
 
-        <button
-          type="button"
-          class="gd-btn gd-btn-sm refresh-btn"
-          :disabled="refreshing"
-          @click="triggerNow"
-        >
-          {{ refreshing ? 'Verversen...' : 'Ververs' }}
-        </button>
+        <div class="hero-buttons">
+          <RouterLink to="/settings" class="gd-btn gd-btn-sm">
+            ⚙️ Profiel &amp; Settings
+          </RouterLink>
+          <RouterLink v-if="isHost" to="/host" class="gd-btn gd-btn-sm gd-btn-amber">
+            Hostpanel ↗
+          </RouterLink>
+          <button type="button" class="gd-btn gd-btn-sm gd-btn-primary" :disabled="isRunning" @click="triggerNow">
+            {{ isRunning ? 'Verversen...' : 'Ververs' }}
+          </button>
+        </div>
       </div>
     </section>
 
-    <div v-if="loading && !dashboard" class="gd-card gd-card-pad loading-card">
-      <span class="gd-spinner" />
-      <span>Jouw GameDay™-profiel laden...</span>
-    </div>
-
-    <template v-else>
-      <!-- Actieve Powerups / Sabotages -->
-      <section v-if="powerups.length > 0" class="gd-card gd-card-pad powerups-card">
-        <span class="gd-label">Actieve Powerups & Sabotages</span>
-        <div class="powerup-pills">
-          <span
-            v-for="pw in powerups"
-            :key="pw.id"
-            class="gd-badge"
-            :class="pw.isSabotage ? 'gd-badge-amber' : 'gd-badge-lime'"
-            :title="pw.description"
-          >
-            {{ pw.isSabotage ? 'SABOTAGE:' : 'BOOST:' }} {{ pw.name }}
-          </span>
-        </div>
-      </section>
-
-      <!-- Geheime Weekend-Opdracht -->
-      <section class="gd-card gd-card-pad secret-mission-card">
-        <div class="mission-top">
-          <div class="mission-title-group">
-            <span class="classified-stamp mono">CLASSIFIED // ALLEEN VOOR JOU</span>
+    <!-- Middengrid: Geheime Opdracht + Actieve Ronde -->
+    <div class="player-grid">
+      <!-- Geheime Opdracht -->
+      <section class="gd-card gd-card-pad gd-card-amber mission-card">
+        <div class="card-head">
+          <div>
+            <span class="gd-badge" :class="missionStatusClass">
+              {{ formatMissionStatus(player?.secretMissionStatus) }}
+            </span>
             <h2>Geheime Opdracht</h2>
           </div>
 
-          <div class="mission-actions">
-            <span class="gd-badge" :class="missionBadgeClass(playerInfo?.secretMissionStatus)">
-              {{ formatMissionStatus(playerInfo?.secretMissionStatus) }}
+          <button
+            type="button"
+            class="gd-btn gd-btn-sm"
+            @click="revealMission = !revealMission"
+          >
+            {{ revealMission ? '🙈 Verberg' : '👁️ Toon Opdracht' }}
+          </button>
+        </div>
+
+        <p class="card-note">
+          Alleen jij (en de host) kunt deze opdracht zien. Verberg hem direct als iemand meekijkt.
+        </p>
+
+        <div v-if="loading && !dashboard" class="gd-skeleton skeleton-box" />
+
+        <div v-else-if="!player?.secretMission" class="empty-inline">
+          De host heeft nog geen geheime opdracht aan jou toegewezen.
+        </div>
+
+        <div v-else class="mission-box" :class="{ 'is-hidden': !revealMission }">
+          <p v-if="revealMission" class="mission-text">
+            {{ player.secretMission }}
+          </p>
+          <p v-else class="mission-masked">
+            ████████ ████ ██████████ — Klik op "Toon Opdracht" om te lezen.
+          </p>
+        </div>
+      </section>
+
+      <!-- Actieve / Startende Ronde (zonder embeds, met game-link, lobby-link, roomcode & uitleg) -->
+      <section class="gd-card gd-card-pad" :class="{ 'gd-card-glow': activeRound?.status === 'ACTIVE' }">
+        <div class="card-head">
+          <div>
+            <span class="gd-badge" :class="activeRound ? 'gd-badge-emerald' : 'gd-badge-muted'">
+              {{ activeRound ? 'Nu Bezig / Start' : 'Wachten op Ronde' }}
             </span>
-            <button
-              type="button"
-              class="gd-btn gd-btn-sm"
-              @click="hideMissionText = !hideMissionText"
-            >
-              {{ hideMissionText ? 'Toon Opdracht' : 'Verberg voor Gluurders' }}
-            </button>
+            <h2>{{ activeRound ? activeRound.title : 'Nog geen actieve game' }}</h2>
+          </div>
+
+          <div v-if="activeRound" class="round-top-badges">
+            <span class="gd-badge" :class="getRoundCategoryConfig(activeRound.category).badgeClass">
+              {{ activeRound.category }}
+            </span>
+            <span v-if="multiplierValue > 1" class="gd-badge gd-badge-amber">
+              {{ multiplierValue }}x Punten
+            </span>
+            <RoundTimerBadge :round="activeRound" />
           </div>
         </div>
 
-        <div class="mission-body" :class="{ 'is-redacted': hideMissionText }">
-          <p v-if="hideMissionText" class="redacted-text mono">
-            [ GEHEIME OPDRACHT VERBORGEN — KLIK OP "TOON OPDRACHT" OM TE LEZEN ]
-          </p>
-          <p v-else-if="playerInfo?.secretMission" class="mission-text">
-            {{ playerInfo.secretMission }}
-          </p>
-          <p v-else class="mission-empty">
-            De host heeft je nog geen geheime opdracht toegewezen.
-          </p>
+        <div v-if="loading && !dashboard" class="gd-skeleton skeleton-box" />
+
+        <div v-else-if="!activeRound" class="empty-inline">
+          De host heeft nog geen nieuwe game gestart. Zodra de volgende game begint verschijnen hier de uitleg, link en eventuele lobby/roomcode.
         </div>
 
-        <p class="mission-footnote">
-          Houd deze opdracht geheim voor je vrienden! De host kan hem afvinken als COMPLETED of FAILED.
-        </p>
+        <div v-else class="round-details">
+          <div
+            v-if="activeRound.participantIds && activeRound.participantIds.length > 0"
+            class="gd-alert"
+            :class="isParticipatingInActiveRound ? 'gd-alert-emerald' : 'gd-alert-amber'"
+          >
+            <span>
+              {{
+                isParticipatingInActiveRound
+                  ? 'Jij bent geselecteerd om mee te doen aan deze ronde!'
+                  : 'Je kijkt deze ronde mee vanaf de zijlijn (niet geselecteerd voor deze lobby).'
+              }}
+            </span>
+          </div>
+
+          <p v-if="activeRound.description" class="round-desc">
+            {{ activeRound.description }}
+          </p>
+
+          <div v-if="activeRound.rules || activeRound.pointsDistribution" class="rules-panel">
+            <p v-if="activeRound.rules">
+              <strong>Spelregels / Uitleg:</strong> {{ activeRound.rules }}
+            </p>
+            <p v-if="activeRound.pointsDistribution">
+              <strong>Puntenverdeling:</strong> {{ activeRound.pointsDistribution }}
+            </p>
+          </div>
+
+          <!-- Roomcode & Lobby-link & Game-link -->
+          <div class="join-box">
+            <div v-if="activeRound.roomCode" class="join-item">
+              <span class="gd-label">Roomcode</span>
+              <div class="copy-row">
+                <code class="roomcode-pill mono">{{ activeRound.roomCode }}</code>
+                <button
+                  type="button"
+                  class="gd-btn gd-btn-sm gd-btn-lime"
+                  @click="copyText(activeRound.roomCode, 'roomCode')"
+                >
+                  {{ copiedField === 'roomCode' ? 'Gekopieerd!' : 'Kopieer Code' }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="safeLobbyUrl" class="join-item">
+              <span class="gd-label">Lobby-link</span>
+              <div class="copy-row">
+                <a
+                  :href="safeLobbyUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="gd-btn gd-btn-sm gd-btn-primary"
+                >
+                  Open Lobby ↗
+                </a>
+                <button
+                  type="button"
+                  class="gd-btn gd-btn-sm"
+                  @click="copyText(safeLobbyUrl, 'lobbyUrl')"
+                >
+                  {{ copiedField === 'lobbyUrl' ? 'Link Gekopieerd!' : 'Kopieer Link' }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="safeGameUrl" class="join-item">
+              <span class="gd-label">Externe Game</span>
+              <div class="copy-row">
+                <a
+                  :href="safeGameUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="gd-btn gd-btn-sm gd-btn-primary"
+                >
+                  Open Game ↗
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-if="activeRound.participants && activeRound.participants.length > 0"
+            class="participants-row"
+          >
+            <span class="gd-label">Deelnemende spelers:</span>
+            <div class="participants-chips">
+              <span
+                v-for="p in activeRound.participants"
+                :key="p.id"
+                class="gd-badge"
+                :class="p.id === player?.id ? 'gd-badge-emerald' : 'gd-badge-muted'"
+              >
+                {{ p.displayName }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Onderaan: Grafiek, Eigen Punten per Ronde & Algemene Stand -->
+    <div class="bottom-grid">
+      <section class="gd-card gd-card-pad chart-section">
+        <PointsChart
+          :points-history="dashboard?.pointsHistory ?? []"
+          title="Jouw Puntenverloop"
+          subtitle="Hoe jij ervoor staat doorheen de gespeelde rondes"
+        />
       </section>
 
-      <!-- Actieve Ronde -->
-      <ActiveRoundBanner
-        :round="activeRound"
-        :participant-progress="participantProgress"
-        :show-dashboard-link="false"
-        :show-spectator-link="true"
-        :loading="loading"
-      />
+      <section class="gd-card gd-card-pad">
+        <div class="section-title-row">
+          <h3>Eigen Punten per Ronde</h3>
+          <span class="gd-badge gd-badge-muted mono">
+            {{ dashboard?.roundHistory.length ?? 0 }} rondes
+          </span>
+        </div>
 
-      <!-- Modulaire Ingebouwde Ronde / Minigame Interactie -->
-      <BuiltInRoundModule
-        v-if="activeRound && showBuiltInModule"
-        :round="activeRound"
-        :submission="mySubmission"
-        @submitted="handleSubmissionSaved"
-      />
+        <div v-if="!dashboard || dashboard.roundHistory.length === 0" class="empty-inline">
+          Nog geen rondes met punten voor jouw account.
+        </div>
 
-      <!-- Ronde-tussenstand voor het huidige spel -->
-      <RoundStandingsCard
-        v-if="activeRound || roundStandings.length > 0"
-        :round="activeRound"
-        :standings="roundStandings"
-        :loading="loading"
-      />
-    </template>
+        <div v-else class="list-stack">
+          <div
+            v-for="rec in dashboard.roundHistory"
+            :key="rec.roundId + rec.roundTitle"
+            class="list-row"
+          >
+            <div>
+              <strong>{{ rec.roundTitle }}</strong>
+              <span class="sub-line">
+                <template v-if="rec.category">{{ rec.category }} • </template>
+                {{ formatDurationReadable(rec.durationSeconds) }}
+                <template v-if="rec.isMvp"> • 🏆 MVP</template>
+              </span>
+            </div>
+            <span class="mono row-pts" :class="rec.points >= 0 ? 'is-pos' : 'is-neg'">
+              {{ formatSignedPoints(rec.points) }} pt
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section class="gd-card gd-card-pad">
+        <div class="section-title-row">
+          <h3>Algemene Stand Alle Spelers</h3>
+          <RouterLink to="/" class="gd-btn gd-btn-sm">
+            Volledig Leaderboard ↗
+          </RouterLink>
+        </div>
+
+        <div v-if="!dashboard || dashboard.standings.length === 0" class="empty-inline">
+          Nog geen algemene stand beschikbaar.
+        </div>
+
+        <div v-else class="list-stack">
+          <div
+            v-for="entry in dashboard.standings"
+            :key="entry.id"
+            class="list-row"
+            :class="{ 'is-me': entry.id === player?.id }"
+          >
+            <div class="standing-left">
+              <span class="mono standing-rank">#{{ entry.rank }}</span>
+              <strong>{{ entry.displayName }}</strong>
+              <span v-if="entry.id === player?.id" class="gd-badge gd-badge-emerald">Jij</span>
+            </div>
+            <span class="mono row-pts is-pos">{{ entry.points }} pt</span>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 </template>
 
 <style scoped>
 .player-page {
-  padding-top: 1.25rem;
+  padding-top: 1.15rem;
   padding-bottom: 3rem;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1.15rem;
 }
 
 .player-hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1.25rem;
+  gap: 1.15rem;
   flex-wrap: wrap;
 }
 
 .hero-identity {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 0.35rem;
+  gap: 0.4rem;
+}
+
+.hero-badges {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
 }
 
 .hero-identity h1 {
-  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-size: clamp(1.5rem, 3vw, 2.05rem);
 }
 
-.hero-handle {
+.hero-sub {
   color: var(--text-secondary);
   font-size: 0.9rem;
 }
 
-.stats-strip {
+.hero-stats {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   gap: 0.75rem;
   flex-wrap: wrap;
 }
 
 .stat-tile {
-  min-width: 132px;
-  padding: 0.72rem 1rem;
+  padding: 0.65rem 1rem;
   border-radius: var(--radius-md);
-  background: #f4fcf7;
-  border: 1px solid var(--border-mint);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
+  min-width: 110px;
 }
 
 .stat-label {
   font-size: 0.72rem;
-  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-secondary);
+  font-weight: 700;
 }
 
 .stat-value {
-  font-size: 1.4rem;
+  font-size: 1.35rem;
   font-weight: 800;
 }
 
-.rank-accent {
-  color: var(--text-primary);
-}
-
-.points-accent {
+.stat-value.accent {
   color: var(--accent-primary);
 }
 
-.refresh-btn {
-  align-self: center;
-}
-
-.loading-card {
+.hero-buttons {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.75rem;
-  padding: 2.5rem;
-  color: var(--text-secondary);
-}
-
-.powerups-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-.powerup-pills {
-  display: flex;
+  gap: 0.45rem;
   flex-wrap: wrap;
-  gap: 0.5rem;
 }
 
-.secret-mission-card {
-  position: relative;
-  background:
-    repeating-linear-gradient(
-      -45deg,
-      rgba(16, 185, 129, 0.04),
-      rgba(16, 185, 129, 0.04) 12px,
-      transparent 12px,
-      transparent 24px
-    ),
-    #ffffff;
-  border-color: var(--border-mint);
-  display: flex;
-  flex-direction: column;
-  gap: 0.9rem;
+.player-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.35fr;
+  gap: 1.15rem;
+  align-items: stretch;
 }
 
-.mission-top {
+@media (max-width: 920px) {
+  .player-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.card-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 0.85rem;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.card-head h2 {
+  margin-top: 0.35rem;
+  font-size: 1.25rem;
+}
+
+.round-top-badges {
+  display: flex;
+  gap: 0.4rem;
   flex-wrap: wrap;
 }
 
-.mission-title-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+.card-note {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  margin-bottom: 0.85rem;
 }
 
-.classified-stamp {
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  color: var(--accent-amber);
+.skeleton-box {
+  height: 92px;
 }
 
-.mission-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.mission-body {
-  padding: 1rem 1.1rem;
+.empty-inline {
+  padding: 1rem;
   border-radius: var(--radius-md);
-  background: #f5fcf8;
-  border: 1px dashed var(--accent-emerald);
+  border: 1px dashed var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.9rem;
 }
 
-.mission-body.is-redacted {
-  background: #fffbeb;
-  border-color: var(--accent-amber);
+.mission-box {
+  padding: 1rem;
+  border-radius: var(--radius-md);
+  background: var(--badge-amber-bg);
+  border: 1px solid var(--badge-amber-border);
+}
+
+.mission-box.is-hidden {
+  background: var(--bg-input);
+  border-color: var(--border-subtle);
 }
 
 .mission-text {
-  font-size: 1.06rem;
-  line-height: 1.55;
+  font-weight: 600;
   color: var(--text-primary);
-  font-weight: 500;
+  line-height: 1.55;
 }
 
-.redacted-text {
-  font-size: 0.84rem;
-  color: #b45309;
-  letter-spacing: 0.04em;
-}
-
-.mission-empty {
+.mission-masked {
   color: var(--text-secondary);
-  font-style: italic;
+  font-size: 0.9rem;
 }
 
-.mission-footnote {
+.round-details {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.round-desc {
+  font-size: 0.95rem;
+  color: var(--text-primary);
+  line-height: 1.55;
+}
+
+.rules-panel {
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+}
+
+.rules-panel strong {
+  color: var(--text-primary);
+}
+
+.join-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem;
+  padding: 0.9rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-mint);
+}
+
+.join-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.copy-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.roomcode-pill {
+  padding: 0.45rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--accent-primary);
+  font-weight: 800;
+  font-size: 1.05rem;
+  letter-spacing: 0.08em;
+  color: var(--accent-primary);
+}
+
+.participants-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.participants-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.bottom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.15rem;
+}
+
+.chart-section {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 820px) {
+  .bottom-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.section-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.list-row.is-me {
+  background: var(--badge-emerald-bg);
+  border-color: var(--accent-primary);
+}
+
+.sub-line {
+  display: block;
   font-size: 0.8rem;
   color: var(--text-secondary);
+}
+
+.standing-left {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.standing-rank {
+  font-weight: 800;
+  color: var(--accent-primary);
+}
+
+.row-pts {
+  font-weight: 800;
+  font-size: 0.98rem;
+  flex-shrink: 0;
+}
+
+.row-pts.is-pos {
+  color: var(--accent-primary);
+}
+
+.row-pts.is-neg {
+  color: var(--accent-amber);
 }
 </style>

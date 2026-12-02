@@ -1,4 +1,4 @@
-import type { ActivityType, BuiltInRoundType, RoundCategory } from '@/types/gameday'
+import type { ActivityType, GameTemplate, RoundCategory, SocialLinks } from '@/types/gameday'
 
 export interface RoundCategoryConfig {
   value: RoundCategory
@@ -6,273 +6,151 @@ export interface RoundCategoryConfig {
   badgeClass: string
 }
 
-export interface BuiltInModuleConfig {
-  type: BuiltInRoundType
-  badgeLabel: string
-  heading: string
-  placeholder: string
-  submitButtonLabel: string
-  updateButtonLabel: string
-  hint: string
-  supportsAutoScore?: boolean
-}
-
-export interface PowerupPresetConfig {
-  name: string
-  isSabotage: boolean
-  description: string
-  pointsDelta: number
-}
-
-export interface RoundTemplateConfig {
-  label: string
-  title: string
-  category: RoundCategory
-  builtInType: BuiltInRoundType
-  description: string
-  scenarioPrompt: string
-  rules: string
-  durationSeconds?: number
-  pointsMultiplier?: number
-}
-
 export interface ActivityBadgeStyle {
   label: string
   badgeClass: string
-  toneClass: string
 }
 
 export const QUICK_POINTS_DELTAS: readonly number[] = [5, 10, 25, -5, -10]
 export const RANKING_POINTS_PRESETS: readonly number[] = [25, 15, 10, 5]
-export const SUBMISSION_SCORE_PRESETS: readonly number[] = [0, 5, 10, 15, 25]
+
+export const YOUTUBE_CHANNEL_URL = 'https://www.youtube.com/channel/UCpWJZw_9IhkxYit9y1lpvHQ'
+export const YOUTUBE_CHANNEL_ID = 'UCpWJZw_9IhkxYit9y1lpvHQ'
+export const TWITCH_CHANNEL_URL = 'https://www.twitch.tv/vicsoffyt'
+export const TWITCH_CHANNEL_NAME = 'vicsoffyt'
+
+export const DEFAULT_HOST_SOCIALS: SocialLinks = {
+  youtube: YOUTUBE_CHANNEL_URL,
+  twitch: TWITCH_CHANNEL_URL,
+}
 
 export const ROUND_CATEGORIES: readonly RoundCategoryConfig[] = [
-  { value: 'PARTY', label: 'PARTY', badgeClass: 'gd-badge-lime' },
-  { value: 'MINIGAME', label: 'MINIGAME (In-App)', badgeClass: 'gd-badge-emerald' },
-  { value: 'AI_SURVIVAL', label: 'AI_SURVIVAL', badgeClass: 'gd-badge-emerald' },
-  { value: 'WIKIPEDIA', label: 'WIKIPEDIA', badgeClass: 'gd-badge-lime' },
-  { value: 'TRIVIA', label: 'TRIVIA', badgeClass: 'gd-badge-emerald' },
-  { value: 'SPEEDRUN', label: 'SPEEDRUN', badgeClass: 'gd-badge-lime' },
-  { value: 'EXTERNAL', label: 'EXTERNAL (Minecraft / Gartic / Chess)', badgeClass: 'gd-badge-muted' },
-  { value: 'OTHER', label: 'OTHER', badgeClass: 'gd-badge-muted' },
+  { value: 'PARTY', label: 'PARTY (Gartic / Jackbox / Sketchful)', badgeClass: 'gd-badge-lime' },
+  { value: 'MINECRAFT', label: 'MINECRAFT', badgeClass: 'gd-badge-emerald' },
+  { value: 'SHOOTER', label: 'SHOOTER / ARENA', badgeClass: 'gd-badge-amber' },
+  { value: 'RACING', label: 'RACING / SPORT', badgeClass: 'gd-badge-lime' },
+  { value: 'TRIVIA', label: 'TRIVIA / QUIZ', badgeClass: 'gd-badge-emerald' },
+  { value: 'STRATEGY', label: 'STRATEGY / BOARD', badgeClass: 'gd-badge-emerald' },
+  { value: 'SPEEDRUN', label: 'SPEEDRUN / ARCADE', badgeClass: 'gd-badge-lime' },
+  { value: 'COOP', label: 'CO-OP / SURVIVAL', badgeClass: 'gd-badge-emerald' },
+  { value: 'EXTERNAL', label: 'OVERIGE EXTERNE GAME', badgeClass: 'gd-badge-muted' },
 ]
 
-export const BUILT_IN_MODULES: Record<string, BuiltInModuleConfig> = {
-  DEATH_BY_AI: {
-    type: 'DEATH_BY_AI',
-    badgeLabel: 'Death by AI',
-    heading: 'Death by AI — Jouw Overlevingsplan',
-    placeholder:
-      'Beschrijf zo creatief (of tactisch) mogelijk hoe je dit scenario overleeft...',
-    submitButtonLabel: 'Stuur Overlevingsplan In',
-    updateButtonLabel: 'Overlevingsplan Bijwerken',
-    hint: 'De host en kijkers zien de plannen; beste of grappigste overleving scoort de punten.',
+export const DEFAULT_GAME_TEMPLATES: readonly GameTemplate[] = [
+  {
+    id: 'tpl-gartic',
+    title: 'Gartic Phone — Chaos Tekenen',
+    category: 'PARTY',
+    description: 'Teken en raad hilarische zinnen in meerdere snelle rondes.',
+    rules: 'Geen tekst in tekeningen schrijven. Beste album / meeste punten wint.',
+    gameUrl: 'https://garticphone.com/',
+    pointsDistribution: '1e: 25 pt, 2e: 15 pt, 3e: 10 pt, deelname: 5 pt',
+    suggestedPlayers: 6,
   },
-  WIKIPEDIA_RACE: {
-    type: 'WIKIPEDIA_RACE',
-    badgeLabel: 'Wikipedia Race',
-    heading: 'Wikipedia Race — Jouw Route & Stappen',
-    placeholder: 'Noteer je geklikte artikelen (bijv. Pannenkoek -> Bloem -> Fysica)...',
-    submitButtonLabel: 'Stuur Route In',
-    updateButtonLabel: 'Route Bijwerken',
-    hint: 'Minste kliks wint! Het systeem herkent automatisch je aantal stappen.',
-    supportsAutoScore: true,
+  {
+    id: 'tpl-minecraft-uhc',
+    title: 'Minecraft — Mini Challenge / PvP',
+    category: 'MINECRAFT',
+    description: 'Snelle Minecraft arena of verzamelopdracht op de gedeelde server.',
+    rules: 'Gebruik alleen toegestane gear; laatste overlevende of snelste bouwer wint.',
+    gameUrl: 'https://www.minecraft.net/',
+    pointsDistribution: 'Winnaar: 30 pt, #2: 20 pt, #3: 10 pt',
+    suggestedPlayers: 6,
   },
-  HOT_TAKE_VOTE: {
-    type: 'HOT_TAKE_VOTE',
-    badgeLabel: 'Hot Takes / Stemmen',
-    heading: 'Hot Takes — Stem & Verdedig',
-    placeholder: 'Geef een korte, scherpe onderbouwing voor jouw stem...',
-    submitButtonLabel: 'Stem & Pitch Versturen',
-    updateButtonLabel: 'Stem Bijwerken',
-    hint: 'Kies Eens, Oneens of Chaos en drop je argument.',
-    supportsAutoScore: true,
+  {
+    id: 'tpl-skribbl',
+    title: 'Skribbl.io — Raad het Woord',
+    category: 'PARTY',
+    description: 'Klassiek tekenen en raden in de browser.',
+    rules: 'Woord snel typen voor maximale score.',
+    gameUrl: 'https://skribbl.io/',
+    pointsDistribution: 'Top 3 uit eindstand: 25 / 15 / 10 pt',
+    suggestedPlayers: 6,
   },
-  TRIVIA: {
-    type: 'TRIVIA',
-    badgeLabel: 'Trivia Challenge',
-    heading: 'Trivia — Jouw Antwoord',
-    placeholder: 'Typ je definitieve trivia-antwoord...',
-    submitButtonLabel: 'Antwoord Insturen',
-    updateButtonLabel: 'Antwoord Bijwerken',
-    hint: 'Snel en juist antwoorden levert maximale ronde-punten op.',
+  {
+    id: 'tpl-geoguessr',
+    title: 'GeoGuessr — Wereld Duel',
+    category: 'STRATEGY',
+    description: 'Zoek uit waar op de wereld je bent gedropt en scoor maximale punten.',
+    rules: 'Geen externe zoekhulpmiddelen gebruiken.',
+    gameUrl: 'https://www.geoguessr.com/',
+    pointsDistribution: '1e: 25 pt, 2e: 15 pt, 3e: 10 pt',
+    suggestedPlayers: 4,
   },
-  REACTION_TEST: {
-    type: 'REACTION_TEST',
-    badgeLabel: 'Reaction Duel',
-    heading: 'Reaction Duel — Klik zo snel als je kan!',
-    placeholder: '',
-    submitButtonLabel: 'Score Versturen',
-    updateButtonLabel: 'Nieuwe Tijd Versturen',
-    hint: 'Wacht tot het vlak groen wordt en klik! De snelste reactietijd (ms) pakt automatisch de hoogste ranking.',
-    supportsAutoScore: true,
+  {
+    id: 'tpl-jklm',
+    title: 'BombParty (JKLM.fun)',
+    category: 'SPEEDRUN',
+    description: 'Typ razendsnel woorden met de gevraagde lettercombinatie voordat de bom ontploft.',
+    rules: '2 levens per speler, laatste overlevende wint de ronde.',
+    gameUrl: 'https://jklm.fun/',
+    pointsDistribution: 'Winnaar: 25 pt, Runner-up: 15 pt',
+    suggestedPlayers: 6,
   },
-  REACTION_SCORE: {
-    type: 'REACTION_SCORE',
-    badgeLabel: 'Reaction Score',
-    heading: 'Reaction Score — Klik zo snel als je kan!',
-    placeholder: '',
-    submitButtonLabel: 'Score Versturen',
-    updateButtonLabel: 'Nieuwe Score Versturen',
-    hint: 'Wacht tot het vlak groen kleurt en klik direct. Je snelste ms-score gaat naar de live tussenstand.',
-    supportsAutoScore: true,
+  {
+    id: 'tpl-chess',
+    title: 'Lichess / Chess.com — Blitz Toernooi',
+    category: 'STRATEGY',
+    description: 'Snelle 3+2 blitz-partijtjes in mini-bracket.',
+    rules: 'Geen engines/hulp. Direct doorspelen.',
+    gameUrl: 'https://lichess.org/',
+    pointsDistribution: 'Per winst: 15 pt, Toernooiwinnaar: +15 bonus',
+    suggestedPlayers: 4,
   },
-  NUMBER_DUEL: {
-    type: 'NUMBER_DUEL',
-    badgeLabel: 'Number Duel',
-    heading: 'Number Duel — Kies jouw getal (1–100)',
-    placeholder: '',
-    submitButtonLabel: 'Getal Locken',
-    updateButtonLabel: 'Getal Aanpassen',
-    hint: 'Kies een getal tussen 1 en 100. De host kan automatisch scoren op het winnende doelgetal!',
-    supportsAutoScore: true,
-  },
-  EMBED_URL: {
-    type: 'EMBED_URL',
-    badgeLabel: 'Ingebouwde Game-Embed',
-    heading: 'Ingebouwde Game — Speel & Stuur Score In',
-    placeholder: 'Vul eventueel je eindscore, ronde-uitkomst of opmerking in...',
-    submitButtonLabel: 'Resultaat Insturen',
-    updateButtonLabel: 'Resultaat Bijwerken',
-    hint: 'Speel het spel direct in het ingebouwde venster en stuur je resultaat door naar de host.',
-  },
-}
+]
+
+export const GAME_PREFERENCE_LEVELS = [
+  'Beginner',
+  'Casual',
+  'Gemiddeld',
+  'Ervaren',
+  'Tryhard / Pro',
+] as const
+
+export const SOCIAL_PLATFORM_LABELS: ReadonlyArray<{
+  key: keyof SocialLinks
+  label: string
+  placeholder: string
+  prefix?: string
+}> = [
+  { key: 'youtube', label: 'YouTube', placeholder: 'https://youtube.com/@jouwkanaal' },
+  { key: 'twitch', label: 'Twitch', placeholder: 'https://twitch.tv/jouwnaam' },
+  { key: 'tiktok', label: 'TikTok', placeholder: 'https://tiktok.com/@jouwnaam' },
+  { key: 'instagram', label: 'Instagram', placeholder: 'https://instagram.com/jouwnaam' },
+  { key: 'discord', label: 'Discord (tag of invite)', placeholder: 'bijv. gebruikersnaam' },
+  { key: 'steam', label: 'Steam (profiel-URL of code)', placeholder: 'https://steamcommunity.com/id/...' },
+  { key: 'snapchat', label: 'Snapchat (@gebruiker)', placeholder: 'bijv. @snapnaam' },
+  { key: 'x', label: 'X / Twitter', placeholder: 'https://x.com/jouwnaam' },
+]
 
 export function getRoundCategoryConfig(category: string | undefined | null): RoundCategoryConfig {
   const found = ROUND_CATEGORIES.find((c) => c.value === category)
   if (found) return found
   return {
-    value: category || 'OTHER',
-    label: category || 'OTHER',
+    value: category || 'EXTERNAL',
+    label: category || 'EXTERNAL',
     badgeClass: 'gd-badge-lime',
   }
 }
-
-export function getBuiltInModuleConfig(
-  builtInType: string | null | undefined,
-): BuiltInModuleConfig {
-  if (builtInType && BUILT_IN_MODULES[builtInType]) {
-    return BUILT_IN_MODULES[builtInType]
-  }
-  const readable = builtInType ? builtInType.replace(/_/g, ' ') : 'Ingebouwde Ronde'
-  return {
-    type: builtInType || 'CUSTOM',
-    badgeLabel: readable,
-    heading: `${readable} — Jouw Inzending`,
-    placeholder: 'Typ hier je actie, plan of antwoord voor de host...',
-    submitButtonLabel: 'Verstuur Inzending',
-    updateButtonLabel: 'Inzending Bijwerken',
-    hint: 'Aangestuurd door de modulaire GameDay™ ronde-module.',
-  }
-}
-
-export const POWERUP_PRESETS: readonly PowerupPresetConfig[] = [
-  {
-    name: 'Dubbele Puntenkaart',
-    isSabotage: false,
-    description: 'Verdient dubbele punten bij de volgende minigame of ronde.',
-    pointsDelta: 0,
-  },
-  {
-    name: 'Shield',
-    isSabotage: false,
-    description: 'Blokkeert de eerstvolgende sabotage of strafpunten.',
-    pointsDelta: 0,
-  },
-  {
-    name: 'Blindfold 30s',
-    isSabotage: true,
-    description: 'Moet 30 seconden geblinddoekt of zonder scherm spelen.',
-    pointsDelta: 0,
-  },
-  {
-    name: 'Punten-Belasting',
-    isSabotage: true,
-    description: 'Levert direct strafpunten in voor het algemeen klassement.',
-    pointsDelta: -10,
-  },
-]
-
-export const ROUND_TEMPLATES: readonly RoundTemplateConfig[] = [
-  {
-    label: 'Death by AI',
-    title: 'Death by AI — Overleef de Chaos',
-    category: 'AI_SURVIVAL',
-    builtInType: 'DEATH_BY_AI',
-    description: 'Iedere speler schrijft een overlevingsplan op het scenario hieronder.',
-    scenarioPrompt:
-      'Je zit vast in een lift met een losgebroken struisvogel en maar één banaan op zak. Hoe overleef je?',
-    rules: 'Maximaal 3 zinnen. Creativiteit > realisme.',
-    durationSeconds: 120,
-    pointsMultiplier: 1,
-  },
-  {
-    label: 'Reaction Duel (Auto-score)',
-    title: 'Reaction Duel — Snelle Reflexen',
-    category: 'MINIGAME',
-    builtInType: 'REACTION_TEST',
-    description: 'Ingebouwde reactietest in de browser. Laagste milliseconden wint!',
-    scenarioPrompt: 'Klik zodra het scherm groen kleurt. Valse start telt niet!',
-    rules: 'Beste tijd na 1 poging wordt direct naar de host gestuurd.',
-    durationSeconds: 90,
-    pointsMultiplier: 1,
-  },
-  {
-    label: 'Number Duel (1–100)',
-    title: 'Number Duel — Dichtst bij het Doel',
-    category: 'MINIGAME',
-    builtInType: 'NUMBER_DUEL',
-    description: 'Kies een geheim getal tussen 1 en 100. De host onthult het doelgetal.',
-    scenarioPrompt: 'Wie het dichtst bij het doelgetal (of het unieke laagste getal) zit wint!',
-    rules: 'Geen overleg met andere spelers.',
-    durationSeconds: 60,
-    pointsMultiplier: 1,
-  },
-  {
-    label: 'Hot Takes (2x Punten)',
-    title: 'Hot Takes — Dubbele Punten Ronde',
-    category: 'PARTY',
-    builtInType: 'HOT_TAKE_VOTE',
-    description: 'Breng je stem uit en overtuig de groep van jouw gelijk voor dubbele punten!',
-    scenarioPrompt: 'Ananas op pizza is beter dan extra kaas. Eens of oneens?',
-    rules: 'Stem eerst, verdedig daarna live in Discord.',
-    durationSeconds: 90,
-    pointsMultiplier: 2,
-  },
-  {
-    label: 'Wikipedia Race',
-    title: 'Wikipedia Race',
-    category: 'WIKIPEDIA',
-    builtInType: 'WIKIPEDIA_RACE',
-    description: 'Klik in zo min mogelijk stappen van het startartikel naar het doelartikel.',
-    scenarioPrompt: 'Van "Pannenkoek" naar "Kwantummechanica" — vul je stappen in!',
-    rules: 'Geen Ctrl+F en geen zoekbalk gebruiken.',
-    durationSeconds: 180,
-    pointsMultiplier: 1,
-  },
-]
 
 export function getActivityBadgeStyle(item: {
   type: ActivityType
   isSabotage?: boolean
 }): ActivityBadgeStyle {
   if (item.isSabotage || item.type === 'SABOTAGE') {
-    return { label: 'SABOTAGE', badgeClass: 'gd-badge-amber', toneClass: 'tone-sabotage' }
+    return { label: 'SABOTAGE', badgeClass: 'gd-badge-amber' }
   }
   if (item.type === 'POWERUP') {
-    return { label: 'POWERUP', badgeClass: 'gd-badge-lime', toneClass: 'tone-powerup' }
+    return { label: 'POWERUP', badgeClass: 'gd-badge-lime' }
   }
   if (item.type === 'UNDO') {
-    return { label: 'UNDO', badgeClass: 'gd-badge-muted', toneClass: 'tone-round' }
+    return { label: 'UNDO', badgeClass: 'gd-badge-muted' }
   }
   if (item.type === 'ROUND') {
-    return { label: 'RONDE', badgeClass: 'gd-badge-emerald', toneClass: 'tone-round' }
+    return { label: 'GAME', badgeClass: 'gd-badge-emerald' }
   }
   if (item.type === 'MISSION') {
-    return { label: 'OPDRACHT', badgeClass: 'gd-badge-lime', toneClass: 'tone-powerup' }
+    return { label: 'OPDRACHT', badgeClass: 'gd-badge-lime' }
   }
-  if (item.type === 'SUBMISSION') {
-    return { label: 'INZENDING', badgeClass: 'gd-badge-emerald', toneClass: 'tone-round' }
-  }
-  return { label: 'PUNTEN', badgeClass: 'gd-badge-emerald', toneClass: 'tone-default' }
+  return { label: 'PUNTEN', badgeClass: 'gd-badge-emerald' }
 }

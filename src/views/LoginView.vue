@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError } from '@/services/apiClient'
 import { loginWithCredentials } from '@/services/authApi'
 import { useSession } from '@/services/session'
@@ -22,6 +22,18 @@ const redirectTarget = computed(() => {
     return raw
   }
   return null
+})
+
+const redirectExplanation = computed(() => {
+  const target = redirectTarget.value
+  if (!target) return null
+  if (target.startsWith('/host')) {
+    return 'Je hebt een HOST-account nodig om het Hostpanel te openen. Log hieronder in.'
+  }
+  if (target.startsWith('/speler')) {
+    return 'Log in met je persoonlijke GameDay™-account (speler of HOST) om je eigen SpelersDashboard, geheime opdracht en actieve lobby-info te bekijken.'
+  }
+  return 'Log in om deze pagina te bekijken.'
 })
 
 async function handleLogin() {
@@ -70,8 +82,12 @@ async function handleLogin() {
         <span class="gd-badge gd-badge-emerald">24-uurs GameDay™ Sessie</span>
         <h1>Inloggen bij GameDay™</h1>
         <p class="login-sub">
-          Log in met het account dat je van de host hebt gekregen (speler of HOST).
+          Log in met het account dat je hebt geactiveerd (speler of HOST).
         </p>
+      </div>
+
+      <div v-if="redirectExplanation && !expiredNotice" class="gd-alert gd-alert-emerald" role="status">
+        <div>{{ redirectExplanation }}</div>
       </div>
 
       <div v-if="expiredNotice" class="gd-alert gd-alert-amber" role="alert">
@@ -91,14 +107,14 @@ async function handleLogin() {
 
       <form class="login-form" @submit.prevent="handleLogin">
         <div class="gd-field">
-          <label class="gd-label" for="login-username">Gebruikersnaam</label>
+          <label class="gd-label" for="login-username">Gebruikersnaam of E-mail</label>
           <input
             id="login-username"
             v-model="username"
             type="text"
             class="gd-input"
             autocomplete="username"
-            placeholder="bijv. victor of host"
+            placeholder="bijv. bram of host"
             required
           />
         </div>
@@ -137,7 +153,8 @@ async function handleLogin() {
 
       <div class="login-foot">
         <p>
-          Geen publieke registratie: vraag de host om je spelersaccount als je je gegevens kwijt bent.
+          Uitnodigingsmail of activatielink ontvangen?
+          <RouterLink to="/activate" class="foot-link">Activeer je account hier →</RouterLink>
         </p>
       </div>
     </section>
@@ -155,17 +172,17 @@ async function handleLogin() {
 
 .login-card {
   width: 100%;
-  max-width: 450px;
+  max-width: 460px;
   display: flex;
   flex-direction: column;
-  gap: 1.15rem;
+  gap: 1.1rem;
 }
 
 .login-head {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.55rem;
+  gap: 0.5rem;
 }
 
 .login-head h1 {
@@ -208,7 +225,13 @@ async function handleLogin() {
 .login-foot {
   padding-top: 0.85rem;
   border-top: 1px solid var(--border-subtle);
-  font-size: 0.8rem;
+  font-size: 0.84rem;
   color: var(--text-secondary);
+}
+
+.foot-link {
+  color: var(--accent-primary);
+  font-weight: 700;
+  text-decoration: underline;
 }
 </style>

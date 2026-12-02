@@ -1,83 +1,134 @@
+import { DEFAULT_HOST_SOCIALS, TWITCH_CHANNEL_URL, YOUTUBE_CHANNEL_URL } from '@/config/gameModules'
 import { ApiError, apiRequest } from '@/services/apiClient'
 import type {
   ActivityItem,
   LeaderboardPlayer,
-  PublicGameDetailResponse,
+  PastStreamItem,
+  PlayerRoundRecord,
+  PointsHistoryPoint,
   PublicOverviewResponse,
   Round,
-  RoundStandingEntry,
-  RoundSubmission,
+  RoundParticipant,
+  RoundPlayerScore,
+  StreamChannelStatus,
+  StreamStatusResponse,
 } from '@/types/gameday'
+import { computeRoundDurationSeconds } from '@/utils/formatters'
 
 type RawOverview = Partial<PublicOverviewResponse> & {
   players?: LeaderboardPlayer[]
-  roundLeaderboard?: RoundStandingEntry[]
-  activeRoundStandings?: RoundStandingEntry[]
   activities?: ActivityItem[]
   feed?: ActivityItem[]
   events?: ActivityItem[]
+  streamViewerCount?: number | null
 }
 
 const unsupportedPublicEndpoints = new Set<string>()
-let resolvedPublicGameMode: 'active-live' | 'game' | 'overview-only' | null = null
+let heartbeatEndpointUnavailable = false
+
+function getViewerSessionId(): string {
+  const key = 'gameday_viewer_sid'
+  try {
+    const existing = sessionStorage.getItem(key)
+    if (existing) return existing
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `v-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    sessionStorage.setItem(key, generated)
+    return generated
+  } catch {
+    return `v-${Date.now()}`
+  }
+}
 
 export function normalizeRound(rawRound: Round | null | undefined): Round | null {
   if (!rawRound) return null
   const multiplier = rawRound.pointsMultiplier ?? rawRound.multiplier ?? null
+  const gameUrl = rawRound.gameUrl ?? rawRound.externalUrl ?? null
+  const participants: RoundParticipant[] = Array.isArray(rawRound.participants)
+    ? rawRound.participants
+    : []
+  const participantIds: string[] = Array.isArray(rawRound.participantIds)
+    ? rawRound.participantIds
+    : participants.map((p) => p.id)
+
+  const playerScores: RoundPlayerScore[] = Array.isArray(rawRound.playerScores)
+    ? rawRound.playerScores
+    : []
+
+  const computedDuration = computeRoundDurationSeconds(
+    rawRound.startedAt,
+    rawRound.endedAt,
+    rawRound.durationSeconds,
+  )
+
   return {
     ...rawRound,
+    gameUrl,
+    externalUrl: gameUrl,
+    lobbyUrl: rawRound.lobbyUrl ?? null,
+    roomCode: rawRound.roomCode ?? null,
     rules: rawRound.rules ?? rawRound.instructions ?? null,
     instructions: rawRound.instructions ?? rawRound.rules ?? null,
+    pointsDistribution: rawRound.pointsDistribution ?? null,
+    participantIds,
+    participants,
+    playerScores,
     pointsMultiplier: multiplier,
     multiplier,
+    durationSeconds: computedDuration,
     remainingSeconds:
       rawRound.remainingSeconds !== undefined && rawRound.remainingSeconds !== null
         ? Number(rawRound.remainingSeconds)
         : null,
-    submissionCount:
-      rawRound.submissionCount ?? rawRound.submittedCount ?? null,
-    totalPlayers:
-      rawRound.totalPlayers ?? rawRound.participantCount ?? null,
   }
+}
+
+function assignPlayerNumbers(players: LeaderboardPlayer[]): Map<string, number> {
+  const byCreation = [...players].sort((a, b) => {
+    const timeA = a.createdAt ? new Date(a.createdAt).getTime() : NaN
+    const timeB = b.createdAt ? new Date(b.createdAt).getTime() : NaN
+    if (!Number.isNaN(timeA) && !Number.isNaN(timeB) && timeA !== timeB) {
+      return timeA - timeB
+    }
+    const idA = Number(a.id)
+    const idB = Number(b.id)
+    if (!Number.isNaN(idA) && !Number.isNaN(idB) && idA !== idB) {
+      return idA - idB
+    }
+    return String(a.id).localeCompare(String(b.id))
+  })
+
+  const map = new Map<string, number>()
+  byCreation.forEach((p, idx) => {
+    map.set(p.id, p.playerNumber && p.playerNumber > 0 ? p.playerNumber : idx + 1)
+  })
+  return map
 }
 
 function normalizeLeaderboard(players: unknown): LeaderboardPlayer[] {
   if (!Array.isArray(players)) return []
-  const sorted = [...(players as LeaderboardPlayer[])].sort((a, b) => {
-    return Number(b?.points ?? 0) - Number(a?.points ?? 0)
-  })
+  const typed = (players as LeaderboardPlayer[]).filter((p) => p && p.role !== 'HOST')
+  const numberMap = assignPlayerNumbers(typed)
 
-  return sorted.map((player, index) => {
-    const roundPts = player?.activeRoundPoints ?? player?.roundPoints ?? null
-    return {
-      ...player,
-      rank: player?.rank && player.rank > 0 ? player.rank : index + 1,
-      points: Number(player?.points ?? 0),
-      previousRank: player?.previousRank ?? null,
-      trendDelta: player?.trendDelta ?? null,
-      roundPoints: roundPts,
-      activeRoundPoints: roundPts,
-      activePowerups: Array.isArray(player?.activePowerups) ? player.activePowerups : [],
-    }
-  })
-}
+  const sorted = [...typed].sort((a, b) => Number(b?.points ?? 0) - Number(a?.points ?? 0))
 
-function normalizeRoundStandings(standings: unknown): RoundStandingEntry[] {
-  if (!Array.isArray(standings)) return []
-  const sorted = [...(standings as RoundStandingEntry[])].sort((a, b) => {
-    const scoreA = Number(a?.score ?? a?.activeRoundPoints ?? 0)
-    const scoreB = Number(b?.score ?? b?.activeRoundPoints ?? 0)
-    return scoreB - scoreA
-  })
-  return sorted.map((entry, idx) => {
-    const score = Number(entry?.score ?? entry?.activeRoundPoints ?? 0)
-    return {
-      ...entry,
-      rank: entry?.rank && entry.rank > 0 ? entry.rank : idx + 1,
-      score,
-      activeRoundPoints: entry?.activeRoundPoints ?? score,
-    }
-  })
+  return sorted.map((player, index) => ({
+    ...player,
+    playerNumber: numberMap.get(player.id) ?? index + 1,
+    rank: player?.rank && player.rank > 0 ? player.rank : index + 1,
+    points: Number(player?.points ?? 0),
+    age: player?.age !== undefined && player?.age !== null ? Number(player.age) : null,
+    bio: player?.bio ?? null,
+    socials: player?.socials ?? null,
+    gamePreferences: Array.isArray(player?.gamePreferences) ? player.gamePreferences : [],
+    previousRank: player?.previousRank ?? null,
+    trendDelta: player?.trendDelta ?? null,
+    activePowerups: Array.isArray(player?.activePowerups) ? player.activePowerups : [],
+    roundHistory: Array.isArray(player?.roundHistory) ? player.roundHistory : undefined,
+    pointsHistory: Array.isArray(player?.pointsHistory) ? player.pointsHistory : undefined,
+  }))
 }
 
 function normalizeActivity(items: unknown): ActivityItem[] {
@@ -93,6 +144,131 @@ function normalizeActivity(items: unknown): ActivityItem[] {
       const timeB = new Date(b?.createdAt).getTime() || 0
       return timeB - timeA
     })
+}
+
+export function buildPlayerRecordDetails(
+  player: LeaderboardPlayer,
+  rounds: Round[],
+  activityFeed: ActivityItem[],
+): {
+  roundHistory: PlayerRoundRecord[]
+  pointsHistory: PointsHistoryPoint[]
+} {
+  if (
+    Array.isArray(player.roundHistory) &&
+    player.roundHistory.length > 0 &&
+    Array.isArray(player.pointsHistory) &&
+    player.pointsHistory.length > 0
+  ) {
+    return {
+      roundHistory: player.roundHistory,
+      pointsHistory: player.pointsHistory,
+    }
+  }
+
+  const roundRecords: PlayerRoundRecord[] = []
+  const orderedRounds = [...rounds].sort((a, b) => {
+    const tA = new Date(a.startedAt ?? a.createdAt ?? 0).getTime() || 0
+    const tB = new Date(b.startedAt ?? b.createdAt ?? 0).getTime() || 0
+    return tA - tB
+  })
+
+  for (const r of orderedRounds) {
+    const scoreEntry = r.playerScores?.find((s) => s.userId === player.id)
+    const participantEntry = r.participants?.find((p) => p.id === player.id)
+    const matchingActivities = activityFeed.filter(
+      (a) =>
+        a.playerId === player.id &&
+        (a.roundId === r.id || (a.roundTitle && a.roundTitle === r.title)) &&
+        typeof a.deltaPoints === 'number',
+    )
+
+    const activitySum = matchingActivities.reduce((sum, a) => sum + Number(a.deltaPoints ?? 0), 0)
+    const participated =
+      Boolean(scoreEntry) ||
+      Boolean(participantEntry) ||
+      Boolean(r.participantIds?.includes(player.id)) ||
+      matchingActivities.length > 0
+
+    if (!participated && r.status !== 'FINISHED') continue
+    if (!participated && r.status === 'FINISHED') continue
+
+    const pts =
+      scoreEntry?.points ??
+      participantEntry?.pointsAwarded ??
+      (matchingActivities.length > 0 ? activitySum : 0)
+
+    roundRecords.push({
+      roundId: r.id,
+      roundTitle: r.title,
+      category: r.category,
+      points: Number(pts),
+      durationSeconds: r.durationSeconds ?? null,
+      playedAt: r.endedAt ?? r.startedAt ?? r.createdAt ?? null,
+      rank: scoreEntry?.rank ?? null,
+      isMvp: r.mvpUserId === player.id,
+      note: scoreEntry?.note ?? participantEntry?.note ?? null,
+    })
+  }
+
+  // Bouw puntenverloop-grafiek op vanuit rondes en/of losse activity deltas
+  const pointsHistory: PointsHistoryPoint[] = []
+  if (roundRecords.length > 0) {
+    let running = 0
+    roundRecords.forEach((rec, idx) => {
+      running += rec.points
+      rec.cumulativePoints = running
+      pointsHistory.push({
+        label: rec.roundTitle.length > 16 ? `${rec.roundTitle.slice(0, 14)}…` : rec.roundTitle,
+        points: running,
+        delta: rec.points,
+        roundTitle: rec.roundTitle || `Ronde ${idx + 1}`,
+        timestamp: rec.playedAt ?? undefined,
+      })
+    })
+  } else {
+    const playerEvents = [...activityFeed]
+      .filter((a) => a.playerId === player.id && typeof a.deltaPoints === 'number' && !a.undone)
+      .sort((a, b) => (new Date(a.createdAt).getTime() || 0) - (new Date(b.createdAt).getTime() || 0))
+
+    let running = 0
+    playerEvents.forEach((ev, idx) => {
+      const delta = Number(ev.deltaPoints ?? 0)
+      running += delta
+      pointsHistory.push({
+        label: ev.roundTitle || `#${idx + 1}`,
+        points: running,
+        delta,
+        roundTitle: ev.roundTitle ?? ev.message,
+        timestamp: ev.createdAt,
+      })
+    })
+  }
+
+  // Zorg dat het laatste grafiekpunt altijd aansluit bij de werkelijke totaalscore
+  if (pointsHistory.length === 0) {
+    pointsHistory.push({
+      label: 'Stand',
+      points: player.points,
+      delta: player.points,
+      roundTitle: 'Huidige totaalscore',
+    })
+  } else {
+    const last = pointsHistory[pointsHistory.length - 1]
+    if (last && last.points !== player.points) {
+      pointsHistory.push({
+        label: 'Nu',
+        points: player.points,
+        delta: player.points - last.points,
+        roundTitle: 'Huidige totaalscore (incl. bonus)',
+      })
+    }
+  }
+
+  return {
+    roundHistory: [...roundRecords].reverse(),
+    pointsHistory,
+  }
 }
 
 export async function checkBackendHealth(): Promise<{ status?: string; ok?: boolean }> {
@@ -120,105 +296,86 @@ export async function fetchPublicOverview(): Promise<PublicOverviewResponse> {
   const activeRound = normalizeRound(
     safeRaw.activeRound ?? rounds.find((round) => round.status === 'ACTIVE') ?? null,
   )
-  const rawRoundStandings =
-    safeRaw.roundStandings ?? safeRaw.roundLeaderboard ?? safeRaw.activeRoundStandings ?? []
 
   return {
     activeRound,
     rounds,
     leaderboard: normalizeLeaderboard(rawPlayers),
-    roundStandings: normalizeRoundStandings(rawRoundStandings),
     activityFeed: normalizeActivity(rawFeed),
-    submissionCount: safeRaw.submissionCount ?? activeRound?.submissionCount ?? null,
-    totalPlayers: safeRaw.totalPlayers ?? activeRound?.totalPlayers ?? null,
+    viewerCount: safeRaw.viewerCount ?? safeRaw.streamViewerCount ?? null,
     serverTime: safeRaw.serverTime,
   }
 }
 
-interface RawGameDetail {
-  round?: Round | null
-  activeRound?: Round | null
-  rounds?: Round[]
-  standings?: RoundStandingEntry[]
-  roundStandings?: RoundStandingEntry[]
-  roundLeaderboard?: RoundStandingEntry[]
-  leaderboard?: LeaderboardPlayer[]
-  players?: LeaderboardPlayer[]
-  publicSubmissions?: RoundSubmission[]
-  submissions?: RoundSubmission[]
-  activityFeed?: ActivityItem[]
-  activities?: ActivityItem[]
-  submissionCount?: number | null
-  submittedCount?: number | null
-  totalPlayers?: number | null
-  participantCount?: number | null
-}
-
-function buildOverviewFallback(
-  overview: PublicOverviewResponse,
-  roundId?: string,
-): PublicGameDetailResponse {
-  const rounds = overview.rounds ?? []
-  const targetRound = roundId
-    ? rounds.find((r) => r.id === roundId) ??
-      (overview.activeRound?.id === roundId ? overview.activeRound : null)
-    : overview.activeRound ?? rounds.find((r) => r.status === 'ACTIVE') ?? rounds[0] ?? null
-
-  const filteredFeed = targetRound
-    ? overview.activityFeed.filter(
-        (item) =>
-          item.roundId === targetRound.id ||
-          (item.roundTitle && item.roundTitle === targetRound.title) ||
-          item.type === 'POINTS' ||
-          item.type === 'POWERUP' ||
-          item.type === 'SABOTAGE' ||
-          item.type === 'SUBMISSION',
-      )
-    : overview.activityFeed
-
-  return {
-    round: targetRound,
-    rounds,
-    standings: overview.roundStandings,
-    leaderboard: overview.leaderboard,
-    publicSubmissions: [],
-    activityFeed: filteredFeed,
-    submissionCount: overview.submissionCount ?? targetRound?.submissionCount ?? null,
-    totalPlayers: overview.totalPlayers ?? targetRound?.totalPlayers ?? null,
-  }
-}
-
-export async function fetchPublicGameDetail(roundId?: string): Promise<PublicGameDetailResponse> {
-  if (!roundId && resolvedPublicGameMode === 'overview-only') {
-    const overview = await fetchPublicOverview()
-    return buildOverviewFallback(overview)
-  }
-
-  const candidates: Array<{ key: string; url: string }> = roundId
-    ? [
-        {
-          key: `round-live:${roundId}`,
-          url: `/api/public/rounds/${encodeURIComponent(roundId)}/live`,
-        },
-        {
-          key: `round:${roundId}`,
-          url: `/api/public/rounds/${encodeURIComponent(roundId)}`,
-        },
-      ]
-    : [
-        ...(resolvedPublicGameMode !== 'game'
-          ? [{ key: 'active-live', url: '/api/public/rounds/active/live' }]
-          : []),
-        ...(resolvedPublicGameMode !== 'active-live'
-          ? [{ key: 'game', url: '/api/public/game' }]
-          : []),
-      ]
-
-  for (const candidate of candidates) {
-    if (unsupportedPublicEndpoints.has(candidate.url)) continue
-
+export async function fetchPublicPlayerProfile(
+  playerId: string,
+  overviewFallback?: PublicOverviewResponse,
+): Promise<{
+  player: LeaderboardPlayer | null
+  roundHistory: PlayerRoundRecord[]
+  pointsHistory: PointsHistoryPoint[]
+}> {
+  const url = `/api/public/players/${encodeURIComponent(playerId)}`
+  if (!unsupportedPublicEndpoints.has(url)) {
     try {
-      const raw = await apiRequest<RawGameDetail | null>(candidate.url, {
+      const raw = await apiRequest<{
+        player?: LeaderboardPlayer
+        roundHistory?: PlayerRoundRecord[]
+        pointsHistory?: PointsHistoryPoint[]
+      } | null>(url, {
+        method: 'GET',
+        auth: false,
+        timeoutMs: 10_000,
+        trackHealth: false,
+      })
+      if (raw?.player) {
+        const normalizedPlayer = normalizeLeaderboard([raw.player])[0] ?? raw.player
+        return {
+          player: normalizedPlayer,
+          roundHistory: raw.roundHistory ?? normalizedPlayer.roundHistory ?? [],
+          pointsHistory: raw.pointsHistory ?? normalizedPlayer.pointsHistory ?? [],
+        }
+      }
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+        unsupportedPublicEndpoints.add(url)
+      }
+    }
+  }
+
+  const overview = overviewFallback ?? (await fetchPublicOverview())
+  const found = overview.leaderboard.find((p) => p.id === playerId) ?? null
+  if (!found) {
+    return { player: null, roundHistory: [], pointsHistory: [] }
+  }
+  const details = buildPlayerRecordDetails(found, overview.rounds, overview.activityFeed)
+  return {
+    player: found,
+    ...details,
+  }
+}
+
+const DEFAULT_CHANNELS: StreamChannelStatus[] = [
+  {
+    platform: 'YOUTUBE',
+    label: 'YouTube — GameDay™',
+    url: YOUTUBE_CHANNEL_URL,
+    channelHandle: 'UCpWJZw_9IhkxYit9y1lpvHQ',
+    isLive: false,
+  },
+  {
+    platform: 'TWITCH',
+    label: 'Twitch — vicsoffyt',
+    url: TWITCH_CHANNEL_URL,
+    channelHandle: 'vicsoffyt',
+    isLive: false,
+  },
+]
+
+export async function fetchStreamStatus(): Promise<StreamStatusResponse> {
+  if (!unsupportedPublicEndpoints.has('/api/public/stream')) {
+    try {
+      const raw = await apiRequest<Partial<StreamStatusResponse> | null>('/api/public/stream', {
         method: 'GET',
         auth: false,
         timeoutMs: 10_000,
@@ -226,58 +383,67 @@ export async function fetchPublicGameDetail(roundId?: string): Promise<PublicGam
       })
 
       if (raw) {
-        if (!roundId) {
-          resolvedPublicGameMode = candidate.key === 'active-live' ? 'active-live' : 'game'
-        }
+        const channels: StreamChannelStatus[] =
+          Array.isArray(raw.channels) && raw.channels.length > 0
+            ? raw.channels
+            : DEFAULT_CHANNELS
 
-        const rounds = Array.isArray(raw.rounds)
-          ? raw.rounds.map((r) => normalizeRound(r) as Round)
-          : []
-        const byId = roundId ? rounds.find((r) => r.id === roundId) : undefined
-        const round = normalizeRound(
-          raw.round ??
-            raw.activeRound ??
-            byId ??
-            rounds.find((r) => r.status === 'ACTIVE') ??
-            null,
-        )
-
-        const publicSubmissions = Array.isArray(raw.publicSubmissions)
-          ? raw.publicSubmissions
-          : Array.isArray(raw.submissions)
-            ? raw.submissions
-            : []
+        const pastStreams: PastStreamItem[] = Array.isArray(raw.pastStreams) ? raw.pastStreams : []
+        const latestStream = raw.latestStream ?? pastStreams[0] ?? null
+        const isLive = Boolean(raw.isLive || channels.some((c) => c.isLive))
 
         return {
-          round,
-          rounds,
-          standings: normalizeRoundStandings(
-            raw.standings ?? raw.roundStandings ?? raw.roundLeaderboard ?? [],
-          ),
-          leaderboard: normalizeLeaderboard(raw.leaderboard ?? raw.players ?? []),
-          publicSubmissions,
-          activityFeed: normalizeActivity(raw.activityFeed ?? raw.activities ?? []),
-          submissionCount:
-            raw.submissionCount ??
-            raw.submittedCount ??
-            round?.submissionCount ??
-            (publicSubmissions.length > 0 ? publicSubmissions.length : null),
-          totalPlayers:
-            raw.totalPlayers ?? raw.participantCount ?? round?.totalPlayers ?? null,
+          isLive,
+          viewerCount: Number(raw.viewerCount ?? 0),
+          channels,
+          latestStream,
+          pastStreams,
+          hostSocials: raw.hostSocials ?? DEFAULT_HOST_SOCIALS,
         }
       }
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-        unsupportedPublicEndpoints.add(candidate.url)
-        continue
+        unsupportedPublicEndpoints.add('/api/public/stream')
+      } else {
+        throw err
       }
-      throw err
     }
   }
 
-  if (!roundId) {
-    resolvedPublicGameMode = 'overview-only'
+  return {
+    isLive: false,
+    viewerCount: 0,
+    channels: DEFAULT_CHANNELS,
+    latestStream: null,
+    pastStreams: [],
+    hostSocials: DEFAULT_HOST_SOCIALS,
   }
-  const overview = await fetchPublicOverview()
-  return buildOverviewFallback(overview, roundId)
+}
+
+export async function sendStreamHeartbeat(): Promise<number | null> {
+  if (heartbeatEndpointUnavailable) return null
+
+  try {
+    const res = await apiRequest<{ viewerCount?: number; activeViewers?: number } | null>(
+      '/api/public/stream/heartbeat',
+      {
+        method: 'POST',
+        auth: false,
+        timeoutMs: 8_000,
+        trackHealth: false,
+        body: {
+          viewerId: getViewerSessionId(),
+          page: '/livestream',
+        },
+      },
+    )
+    if (!res) return null
+    const count = res.viewerCount ?? res.activeViewers
+    return typeof count === 'number' ? count : null
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      heartbeatEndpointUnavailable = true
+    }
+    return null
+  }
 }

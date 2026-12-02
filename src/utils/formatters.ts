@@ -1,4 +1,5 @@
-import { getBuiltInModuleConfig } from '@/config/gameModules'
+import type { SocialLinks } from '@/types/gameday'
+import { sanitizeSafeUrl } from '@/utils/urlSafety'
 
 export function formatSignedPoints(delta: number | undefined | null): string {
   const num = Number(delta ?? 0)
@@ -22,7 +23,7 @@ export function formatRelativeTime(isoString: string | undefined | null): string
   const diffHours = Math.floor(diffMin / 60)
   if (diffHours < 24) return `${diffHours}u geleden`
 
-  return date.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })
+  return date.toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' })
 }
 
 export function formatClockTime(isoString: string | undefined | null): string {
@@ -32,22 +33,51 @@ export function formatClockTime(isoString: string | undefined | null): string {
   return date.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-export function formatDurationSeconds(totalSeconds: number): string {
+export function formatDurationSeconds(totalSeconds: number | null | undefined): string {
+  if (totalSeconds === null || totalSeconds === undefined || Number.isNaN(totalSeconds)) {
+    return '—'
+  }
   const clamped = Math.max(0, Math.floor(totalSeconds))
-  const mins = Math.floor(clamped / 60)
+  const hours = Math.floor(clamped / 3600)
+  const mins = Math.floor((clamped % 3600) / 60)
   const secs = clamped % 60
+  if (hours > 0) {
+    return `${hours}u ${String(mins).padStart(2, '0')}m`
+  }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
-export function formatBuiltInType(builtInType: string | null | undefined): string {
-  if (!builtInType || builtInType === 'NONE') {
-    return 'Geen (extern / live)'
+export function formatDurationReadable(totalSeconds: number | null | undefined): string {
+  if (totalSeconds === null || totalSeconds === undefined || Number.isNaN(totalSeconds)) {
+    return 'Onbekende duur'
   }
-  return getBuiltInModuleConfig(builtInType).badgeLabel
+  const clamped = Math.max(0, Math.floor(totalSeconds))
+  const mins = Math.floor(clamped / 60)
+  const secs = clamped % 60
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60)
+    const remMins = mins % 60
+    return `${hrs}u ${remMins}m`
+  }
+  if (mins > 0) {
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins} min`
+  }
+  return `${secs} sec`
 }
 
-export function isInteractiveBuiltIn(builtInType: string | null | undefined): boolean {
-  return Boolean(builtInType && builtInType !== 'NONE')
+export function computeRoundDurationSeconds(
+  startedAt: string | null | undefined,
+  endedAt: string | null | undefined,
+  explicitDurationSeconds?: number | null,
+): number | null {
+  if (typeof explicitDurationSeconds === 'number' && explicitDurationSeconds > 0) {
+    return Math.round(explicitDurationSeconds)
+  }
+  if (!startedAt) return null
+  const startMs = new Date(startedAt).getTime()
+  const endMs = endedAt ? new Date(endedAt).getTime() : Date.now()
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return null
+  return Math.max(1, Math.round((endMs - startMs) / 1000))
 }
 
 export function formatMissionStatus(status: string | undefined): string {
@@ -59,4 +89,52 @@ export function formatMissionStatus(status: string | undefined): string {
     default:
       return 'ACTIEF'
   }
+}
+
+export interface FormattedSocialBadge {
+  key: string
+  label: string
+  displayValue: string
+  href: string | null
+}
+
+export function formatSocialBadges(socials: SocialLinks | null | undefined): FormattedSocialBadge[] {
+  if (!socials || typeof socials !== 'object') return []
+
+  const labelMap: Record<string, string> = {
+    youtube: 'YouTube',
+    twitch: 'Twitch',
+    tiktok: 'TikTok',
+    instagram: 'Instagram',
+    discord: 'Discord',
+    steam: 'Steam',
+    snapchat: 'Snapchat',
+    x: 'X',
+    website: 'Link',
+  }
+
+  const out: FormattedSocialBadge[] = []
+  for (const [key, rawVal] of Object.entries(socials)) {
+    const val = typeof rawVal === 'string' ? rawVal.trim() : ''
+    if (!val) continue
+    const safeUrl = sanitizeSafeUrl(val)
+    let derivedUrl = safeUrl
+    if (!derivedUrl) {
+      const cleanHandle = val.replace(/^@/, '')
+      if (key === 'twitch') derivedUrl = `https://www.twitch.tv/${encodeURIComponent(cleanHandle)}`
+      else if (key === 'youtube' && !val.includes(' '))
+        derivedUrl = `https://www.youtube.com/@${encodeURIComponent(cleanHandle)}`
+      else if (key === 'tiktok') derivedUrl = `https://www.tiktok.com/@${encodeURIComponent(cleanHandle)}`
+      else if (key === 'instagram') derivedUrl = `https://www.instagram.com/${encodeURIComponent(cleanHandle)}`
+      else if (key === 'x') derivedUrl = `https://x.com/${encodeURIComponent(cleanHandle)}`
+    }
+
+    out.push({
+      key,
+      label: labelMap[key] ?? key,
+      displayValue: val,
+      href: derivedUrl,
+    })
+  }
+  return out
 }

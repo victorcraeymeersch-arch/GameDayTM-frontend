@@ -2,56 +2,61 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { setOnSessionExpire, useSession, verifySessionOrExpire } from '@/services/session'
 
 const PublicStageView = () => import('@/views/PublicStageView.vue')
-const PublicGameView = () => import('@/views/PublicGameView.vue')
-const StreamView = () => import('@/views/StreamView.vue')
-const LoginView = () => import('@/views/LoginView.vue')
+const LiveStreamView = () => import('@/views/LiveStreamView.vue')
 const PlayerDashboardView = () => import('@/views/PlayerDashboardView.vue')
 const HostPanelView = () => import('@/views/HostPanelView.vue')
+const SettingsView = () => import('@/views/SettingsView.vue')
+const ActivateAccountView = () => import('@/views/ActivateAccountView.vue')
+const LoginView = () => import('@/views/LoginView.vue')
 
 export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {
       path: '/',
-      name: 'public-stage',
+      name: 'leaderboard',
       component: PublicStageView,
-      meta: { title: 'Live Leaderboard — GameDay™' },
+      meta: { title: 'Leaderboard — GameDay™' },
     },
     {
-      path: '/public/game',
-      name: 'public-game-active',
-      component: PublicGameView,
-      meta: { title: 'Kijk-View — GameDay™' },
-    },
-    {
-      path: '/game/:roundId',
-      name: 'public-game-round',
-      component: PublicGameView,
-      meta: { title: 'Game Kijk-View — GameDay™' },
+      path: '/livestream',
+      name: 'livestream',
+      component: LiveStreamView,
+      meta: { title: 'LiveStream — GameDay™' },
     },
     {
       path: '/stream',
-      name: 'stream-view',
-      component: StreamView,
-      meta: { hideHeader: true, title: 'Stream Overlay — GameDay™' },
+      redirect: '/livestream',
+    },
+    {
+      path: '/speler',
+      name: 'player-dashboard',
+      component: PlayerDashboardView,
+      meta: { requiresAuth: true, title: 'SpelersDashboard — GameDay™' },
+    },
+    {
+      path: '/host',
+      name: 'host-panel',
+      component: HostPanelView,
+      meta: { requiresAuth: true, requiresHost: true, title: 'Hostpanel — GameDay™' },
+    },
+    {
+      path: '/settings',
+      name: 'settings',
+      component: SettingsView,
+      meta: { title: 'Settings — GameDay™' },
+    },
+    {
+      path: '/activate/:token?',
+      name: 'activate-account',
+      component: ActivateAccountView,
+      meta: { title: 'Account Activeren — GameDay™' },
     },
     {
       path: '/login',
       name: 'login',
       component: LoginView,
       meta: { title: 'Inloggen — GameDay™' },
-    },
-    {
-      path: '/speler',
-      name: 'player-dashboard',
-      component: PlayerDashboardView,
-      meta: { requiresAuth: true, title: 'Mijn Dashboard — GameDay™' },
-    },
-    {
-      path: '/host',
-      name: 'host-panel',
-      component: HostPanelView,
-      meta: { requiresAuth: true, requiresHost: true, title: 'Host Regiekamer — GameDay™' },
     },
     {
       path: '/:pathMatch(.*)*',
