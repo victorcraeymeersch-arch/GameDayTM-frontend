@@ -132,6 +132,7 @@ onMounted(() => {
             v-model="token"
             type="text"
             class="gd-input mono"
+            autocomplete="off"
             placeholder="Plak de token uit je e-mail"
             required
           />
@@ -144,6 +145,7 @@ onMounted(() => {
             v-model="displayName"
             type="text"
             class="gd-input"
+            autocomplete="name"
             placeholder="Bijv. Bram"
             required
           />
@@ -157,6 +159,7 @@ onMounted(() => {
               v-model="username"
               type="text"
               class="gd-input"
+              autocomplete="username"
               placeholder="bijv. bram"
             />
           </div>

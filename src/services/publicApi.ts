@@ -23,8 +23,33 @@ type RawOverview = Partial<PublicOverviewResponse> & {
   streamViewerCount?: number | null
 }
 
-const unsupportedPublicEndpoints = new Set<string>()
-let heartbeatEndpointUnavailable = false
+const PUBLIC_UNSUPPORTED_KEY = 'gameday_unsupported_public_routes_v1'
+
+function loadPublicUnsupported(): Set<string> {
+  try {
+    const raw = sessionStorage.getItem(PUBLIC_UNSUPPORTED_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as string[]
+      if (Array.isArray(parsed)) return new Set(parsed)
+    }
+  } catch {
+    // ignore
+  }
+  return new Set<string>()
+}
+
+const unsupportedPublicEndpoints = loadPublicUnsupported()
+
+function markPublicUnsupported(url: string): void {
+  unsupportedPublicEndpoints.add(url)
+  try {
+    sessionStorage.setItem(PUBLIC_UNSUPPORTED_KEY, JSON.stringify([...unsupportedPublicEndpoints]))
+  } catch {
+    // ignore
+  }
+}
+
+let heartbeatEndpointUnavailable = unsupportedPublicEndpoints.has('/api/public/stream/heartbeat')
 
 function getViewerSessionId(): string {
   const key = 'gameday_viewer_sid'
@@ -338,7 +363,7 @@ export async function fetchPublicPlayerProfile(
       }
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-        unsupportedPublicEndpoints.add(url)
+        markPublicUnsupported(url)
       }
     }
   }
@@ -403,7 +428,7 @@ export async function fetchStreamStatus(): Promise<StreamStatusResponse> {
       }
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-        unsupportedPublicEndpoints.add('/api/public/stream')
+        markPublicUnsupported('/api/public/stream')
       } else {
         throw err
       }
@@ -443,6 +468,7 @@ export async function sendStreamHeartbeat(): Promise<number | null> {
   } catch (err) {
     if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
       heartbeatEndpointUnavailable = true
+      markPublicUnsupported('/api/public/stream/heartbeat')
     }
     return null
   }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onUnmounted, ref } from 'vue'
 import BackendStatusBanner from '@/components/BackendStatusBanner.vue'
 import HostLiveGamesTab, {
   type PrefillNewGameData,
@@ -9,11 +9,11 @@ import HostTemplatesArchiveTab from '@/components/host/HostTemplatesArchiveTab.v
 import { useSmartPolling } from '@/composables/useSmartPolling'
 import { ApiError, getReadableApiError } from '@/services/apiClient'
 import {
+  extractNameChangeRequestsFromPlayers,
   fetchGameTemplates,
   fetchHostActivities,
   fetchHostPlayers,
   fetchHostRounds,
-  fetchNameChangeRequests,
   resolveNameChangeRequest,
 } from '@/services/hostApi'
 import { fetchStreamStatus } from '@/services/publicApi'
@@ -102,7 +102,7 @@ async function loadHostData(): Promise<boolean> {
       streamViewerCount.value = streamInfo.viewerCount
     }
 
-    const reqs = await fetchNameChangeRequests(playerList).catch(() => [] as NameChangeRequest[])
+    const reqs = extractNameChangeRequestsFromPlayers(playerList)
     if (reqs.length > nameRequests.value.length) {
       dismissNamePopup.value = false
     }
@@ -156,10 +156,6 @@ async function handlePopupResolve(req: NameChangeRequest, approve: boolean) {
     busyPopupReqId.value = null
   }
 }
-
-onMounted(() => {
-  void loadTemplates()
-})
 
 onUnmounted(() => {
   if (toastTimerId !== null) window.clearTimeout(toastTimerId)

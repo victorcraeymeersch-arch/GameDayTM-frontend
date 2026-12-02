@@ -317,6 +317,7 @@ onMounted(() => {
                   v-model="requestedNewName"
                   type="text"
                   class="gd-input"
+                  autocomplete="off"
                   placeholder="Nieuwe naam"
                   required
                 />
@@ -332,6 +333,15 @@ onMounted(() => {
 
             <form class="pw-form" @submit.prevent="handleChangePassword">
               <h4>Wachtwoord wijzigen</h4>
+              <input
+                type="text"
+                :value="user?.username || profileForm.username"
+                autocomplete="username"
+                readonly
+                tabindex="-1"
+                aria-hidden="true"
+                class="sr-only-field"
+              />
               <div class="gd-field">
                 <label class="gd-label" for="pw-cur">Huidig wachtwoord (indien vereist)</label>
                 <input
@@ -393,6 +403,7 @@ onMounted(() => {
                   v-model="profileForm.username"
                   type="text"
                   class="gd-input"
+                  autocomplete="username"
                 />
               </div>
 

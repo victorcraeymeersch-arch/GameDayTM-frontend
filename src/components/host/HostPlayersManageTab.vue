@@ -51,31 +51,41 @@ const inviteForm = reactive({
 })
 const inviting = ref(false)
 const lastActivationLink = ref<string | null>(null)
+const lastInvitedPoints = ref<number | null>(null)
+const lastInvitedName = ref<string | null>(null)
 const copiedInvite = ref(false)
 
 async function handleInvitePlayer() {
   if (!inviteForm.email.trim() || inviting.value) return
   inviting.value = true
   lastActivationLink.value = null
+  lastInvitedPoints.value = null
+  lastInvitedName.value = null
   try {
+    const startPoints = Number(inviteForm.points) || 0
     const res = await inviteHostPlayer({
       email: inviteForm.email,
       displayName: inviteForm.displayName.trim() || undefined,
       secretMission: inviteForm.secretMission.trim() || undefined,
-      points: inviteForm.points,
+      points: startPoints,
     })
 
+    const createdPoints = Number(res.player.points ?? startPoints) || 0
     lastActivationLink.value = res.activationLink ?? null
+    lastInvitedPoints.value = createdPoints
+    lastInvitedName.value = res.player.displayName
+
     inviteForm.email = ''
     inviteForm.displayName = ''
     inviteForm.secretMission = ''
     inviteForm.points = 0
 
+    const ptsSuffix = createdPoints !== 0 ? ` (${createdPoints} startpunten)` : ''
     emit(
       'updated',
       res.emailSent
-        ? `Uitnodiging verzonden naar ${res.player.email || res.player.displayName}!`
-        : `Speler ${res.player.displayName} aangemaakt — deel de activatielink hieronder.`,
+        ? `Uitnodiging verzonden naar ${res.player.email || res.player.displayName}${ptsSuffix}!`
+        : `Speler ${res.player.displayName}${ptsSuffix} aangemaakt — deel de activatielink hieronder.`,
     )
   } catch (err) {
     emit('error', getReadableApiError(err, 'Uitnodigen van speler mislukt.'))
@@ -98,6 +108,8 @@ async function copyLink(url: string | null | undefined) {
 }
 
 /* ===== Per-speler beheer: allowNameChange, geheime opdracht, wachtwoord & verwijderen ===== */
+const MISSION_BONUS_PRESETS = [5, 10, 15, 25] as const
+
 const missionDrafts = reactive<Record<string, string>>({})
 const statusDrafts = reactive<Record<string, SecretMissionStatus>>({})
 const bonusDrafts = reactive<Record<string, number>>({})
@@ -123,7 +135,7 @@ watch(
         statusDrafts[p.id] = p.secretMissionStatus ?? 'ACTIVE'
       }
       if (!(p.id in bonusDrafts)) {
-        bonusDrafts[p.id] = 15
+        bonusDrafts[p.id] = 10
       }
     }
   },
@@ -172,15 +184,48 @@ async function handleSaveMission(player: HostPlayerRecord) {
   busyMissionId.value = player.id
   try {
     const status = statusDrafts[player.id] ?? 'ACTIVE'
+    const bonus = status === 'COMPLETED' ? Number(bonusDrafts[player.id] ?? 0) || 0 : 0
     await updatePlayerSecretMission({
       userId: player.id,
       secretMission: missionDrafts[player.id] ?? '',
       secretMissionStatus: status,
-      bonusPoints: status === 'COMPLETED' ? Number(bonusDrafts[player.id] ?? 0) : 0,
+      bonusPoints: bonus,
+      previousPoints: player.points,
     })
-    emit('updated', `Geheime opdracht voor ${player.displayName} bijgewerkt.`)
+    emit(
+      'updated',
+      status === 'COMPLETED' && bonus !== 0
+        ? `Geheime opdracht van ${player.displayName} opgeslagen als VOLTOOID (+${bonus} pt).`
+        : `Geheime opdracht voor ${player.displayName} bijgewerkt.`,
+    )
   } catch (err) {
     emit('error', getReadableApiError(err, 'Opslaan van geheime opdracht mislukt.'))
+  } finally {
+    busyMissionId.value = null
+  }
+}
+
+async function handleCompleteMissionWithPoints(player: HostPlayerRecord) {
+  if (busyMissionId.value) return
+  busyMissionId.value = player.id
+  statusDrafts[player.id] = 'COMPLETED'
+  const bonus = Number(bonusDrafts[player.id] ?? 10) || 0
+  try {
+    await updatePlayerSecretMission({
+      userId: player.id,
+      secretMission: missionDrafts[player.id] ?? '',
+      secretMissionStatus: 'COMPLETED',
+      bonusPoints: bonus,
+      previousPoints: player.points,
+    })
+    emit(
+      'updated',
+      bonus !== 0
+        ? `Geheime opdracht van ${player.displayName} afgevinkt (+${bonus} pt toegekend)!`
+        : `Geheime opdracht van ${player.displayName} afgevinkt!`,
+    )
+  } catch (err) {
+    emit('error', getReadableApiError(err, 'Afvinken van geheime opdracht mislukt.'))
   } finally {
     busyMissionId.value = null
   }
@@ -276,6 +321,7 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
               v-model="inviteForm.email"
               type="email"
               class="gd-input"
+              autocomplete="email"
               placeholder="vriend@voorbeeld.nl"
               required
             />
@@ -288,6 +334,7 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
               v-model="inviteForm.displayName"
               type="text"
               class="gd-input"
+              autocomplete="name"
               placeholder="Bijv. Bram"
             />
           </div>
@@ -298,7 +345,9 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
               id="inv-pts"
               v-model.number="inviteForm.points"
               type="number"
+              step="1"
               class="gd-input mono"
+              placeholder="0"
             />
           </div>
         </div>
@@ -310,6 +359,7 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
             v-model="inviteForm.secretMission"
             type="text"
             class="gd-input"
+            autocomplete="off"
             placeholder="Bijv. Krijg iemand zover dat hij 'banaan' zegt..."
           />
         </div>
@@ -327,7 +377,13 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
 
       <div v-if="lastActivationLink" class="gd-alert gd-alert-emerald activation-box">
         <div class="activation-copy">
-          <strong>Activatielink klaar om te delen:</strong>
+          <strong>
+            Activatielink klaar om te delen
+            <template v-if="lastInvitedName"> voor {{ lastInvitedName }}</template>
+            <template v-if="lastInvitedPoints !== null && lastInvitedPoints !== 0">
+              ({{ lastInvitedPoints }} startpunten)
+            </template>:
+          </strong>
           <code class="mono link-code">{{ lastActivationLink }}</code>
         </div>
         <button
@@ -355,6 +411,7 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
             v-model="searchQuery"
             type="search"
             class="gd-input"
+            autocomplete="off"
             placeholder="Zoek op naam, e-mail of Speler #..."
             aria-label="Zoek speler"
           />
@@ -418,24 +475,60 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
                 v-model="missionDrafts[player.id]"
                 type="text"
                 class="gd-input"
+                autocomplete="off"
                 placeholder="Typ een geheime opdracht voor deze speler..."
               />
             </div>
 
             <div class="mission-controls">
-              <select v-model="statusDrafts[player.id]" class="gd-select status-select">
+              <select
+                v-model="statusDrafts[player.id]"
+                class="gd-select status-select"
+                :aria-label="`Status geheime opdracht voor ${player.displayName}`"
+              >
                 <option value="ACTIVE">ACTIEF</option>
                 <option value="COMPLETED">VOLTOOID</option>
                 <option value="FAILED">MISLUKT</option>
               </select>
 
-              <input
-                v-if="statusDrafts[player.id] === 'COMPLETED'"
-                v-model.number="bonusDrafts[player.id]"
-                type="number"
-                class="gd-input mono bonus-input"
-                title="Bonus punten bij voltooid"
-              />
+              <div class="bonus-picker">
+                <span class="muted-note">Bonus:</span>
+                <input
+                  v-model.number="bonusDrafts[player.id]"
+                  type="number"
+                  step="1"
+                  class="gd-input mono bonus-input"
+                  title="Punten bij voltooien geheime opdracht"
+                  :aria-label="`Bonus punten geheime opdracht voor ${player.displayName}`"
+                />
+                <div class="bonus-presets">
+                  <button
+                    v-for="preset in MISSION_BONUS_PRESETS"
+                    :key="preset"
+                    type="button"
+                    class="gd-btn gd-btn-sm preset-btn"
+                    :class="{ 'is-picked': bonusDrafts[player.id] === preset }"
+                    @click="bonusDrafts[player.id] = preset"
+                  >
+                    +{{ preset }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="mission-actions-row">
+              <button
+                type="button"
+                class="gd-btn gd-btn-sm gd-btn-lime"
+                :disabled="busyMissionId === player.id"
+                @click="handleCompleteMissionWithPoints(player)"
+              >
+                {{
+                  busyMissionId === player.id
+                    ? 'Verwerken...'
+                    : `✓ Afvinken & ${Number(bonusDrafts[player.id] ?? 10) >= 0 ? '+' : ''}${Number(bonusDrafts[player.id] ?? 10)} pt`
+                }}
+              </button>
 
               <button
                 type="button"
@@ -443,32 +536,46 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
                 :disabled="busyMissionId === player.id"
                 @click="handleSaveMission(player)"
               >
-                {{ busyMissionId === player.id ? 'Opslaan...' : 'Opdracht Opslaan' }}
+                {{ busyMissionId === player.id ? 'Opslaan...' : 'Alleen Opslaan' }}
               </button>
             </div>
           </div>
 
           <!-- Wachtwoord reset / Verwijderen -->
           <div class="card-footer-actions">
-            <template v-if="resetPwUserId === player.id">
+            <form
+              v-if="resetPwUserId === player.id"
+              class="pw-reset-form"
+              @submit.prevent="handleResetPassword(player)"
+            >
+              <input
+                type="text"
+                :value="player.username"
+                autocomplete="username"
+                readonly
+                tabindex="-1"
+                aria-hidden="true"
+                class="sr-only-field"
+              />
               <input
                 v-model="resetPwValue"
-                type="text"
+                type="password"
                 class="gd-input pw-input"
+                autocomplete="new-password"
                 placeholder="Nieuw wachtwoord"
+                required
               />
               <button
-                type="button"
+                type="submit"
                 class="gd-btn gd-btn-sm gd-btn-primary"
                 :disabled="busyResetPw || !resetPwValue"
-                @click="handleResetPassword(player)"
               >
                 Opslaan
               </button>
               <button type="button" class="gd-btn gd-btn-sm" @click="resetPwUserId = null">
                 Annuleer
               </button>
-            </template>
+            </form>
 
             <template v-else>
               <button
@@ -685,16 +792,50 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
 .mission-controls {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 0.45rem;
   flex-wrap: wrap;
 }
 
 .status-select {
-  max-width: 150px;
+  max-width: 135px;
+}
+
+.bonus-picker {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
 }
 
 .bonus-input {
-  width: 84px;
+  width: 72px;
+  padding: 0.38rem 0.5rem;
+}
+
+.bonus-presets {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.preset-btn {
+  min-height: 30px;
+  padding: 0.2rem 0.48rem;
+  font-size: 0.76rem;
+}
+
+.preset-btn.is-picked {
+  background: var(--badge-emerald-bg);
+  border-color: var(--accent-primary);
+  color: var(--badge-emerald-text);
+}
+
+.mission-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.45rem;
+  flex-wrap: wrap;
 }
 
 .card-footer-actions {
@@ -705,6 +846,13 @@ async function handleDeletePlayer(player: HostPlayerRecord) {
   flex-wrap: wrap;
   padding-top: 0.5rem;
   border-top: 1px solid var(--border-subtle);
+}
+
+.pw-reset-form {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
 }
 
 .pw-input {

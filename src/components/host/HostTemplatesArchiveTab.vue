@@ -148,10 +148,19 @@ async function handleDeleteTemplate(id: string) {
 }
 
 /* ===== Slimme Random Game- & Speler-Kiezer ===== */
+interface PickedPlayerDetail {
+  player: HostPlayerRecord
+  recentCount: number
+  playedLastRound: boolean
+}
+
 const themaModus = ref(false)
 const pickPlayerCount = ref(4)
 const pickedTemplate = ref<GameTemplate | null>(null)
 const pickedPlayers = ref<HostPlayerRecord[]>([])
+const pickedPlayerDetails = ref<PickedPlayerDetail[]>([])
+const gamePickReason = ref<string | null>(null)
+const playerPickSummary = ref<string | null>(null)
 
 watch(
   nonHostPlayers,
@@ -163,22 +172,33 @@ watch(
   { immediate: true },
 )
 
+function getSortedRoundsNewestFirst(): Round[] {
+  return [...props.rounds].sort((a, b) => {
+    const tA = new Date(a.startedAt ?? a.createdAt ?? 0).getTime() || 0
+    const tB = new Date(b.startedAt ?? b.createdAt ?? 0).getTime() || 0
+    return tB - tA
+  })
+}
+
 function pickSmartRandomGame() {
-  if (props.templates.length === 0) return
+  if (props.templates.length === 0) {
+    gamePickReason.value = 'Geen game-templates beschikbaar om uit te kiezen.'
+    return
+  }
 
-  const recentRounds = [...props.rounds]
-    .sort((a, b) => {
-      const tA = new Date(a.createdAt ?? 0).getTime() || 0
-      const tB = new Date(b.createdAt ?? 0).getTime() || 0
-      return tB - tA
-    })
-    .slice(0, 3)
-
-  const lastTitle = recentRounds[0]?.title.toLowerCase() ?? ''
-  const lastCats = recentRounds.slice(0, 2).map((r) => r.category)
+  const recentRounds = getSortedRoundsNewestFirst().slice(0, 3)
+  const lastRound = recentRounds[0] ?? null
+  const lastTitle = lastRound?.title.toLowerCase() ?? ''
+  const lastCats = [...new Set(recentRounds.slice(0, 2).map((r) => r.category))]
 
   let pool = [...props.templates]
-  if (!themaModus.value) {
+  let reason = ''
+
+  if (themaModus.value) {
+    const notSamePick = pool.filter((t) => t.id !== pickedTemplate.value?.id)
+    if (notSamePick.length > 0) pool = notSamePick
+    reason = `Thema-modus actief: willekeurig gekozen uit ${props.templates.length} templates (herhaling van recente categorieën toegestaan).`
+  } else {
     const freshPool = pool.filter(
       (t) =>
         t.title.toLowerCase() !== lastTitle &&
@@ -187,54 +207,96 @@ function pickSmartRandomGame() {
     )
     if (freshPool.length > 0) {
       pool = freshPool
+      reason = lastRound
+        ? `Gekozen om variatie te houden: niet gelijk aan "${lastRound.title}" en vermijdt recente categorie(ën) (${lastCats.join(', ')}).`
+        : `Willekeurig gekozen uit ${freshPool.length} beschikbare templates.`
     } else {
-      const notExactSame = pool.filter((t) => t.title.toLowerCase() !== lastTitle)
-      if (notExactSame.length > 0) pool = notExactSame
+      const notExactSame = pool.filter(
+        (t) => t.title.toLowerCase() !== lastTitle && t.id !== pickedTemplate.value?.id,
+      )
+      if (notExactSame.length > 0) {
+        pool = notExactSame
+        reason = lastRound
+          ? `Alle categorieën kwamen recent aan bod; gekozen zonder directe herhaling van "${lastRound.title}".`
+          : 'Gekozen uit beschikbare templates.'
+      } else {
+        reason = 'Beperkt aantal templates: gekozen uit volledige lijst.'
+      }
     }
   }
 
   const chosen = pool[Math.floor(Math.random() * pool.length)] ?? null
   pickedTemplate.value = chosen
-  if (chosen?.suggestedPlayers && nonHostPlayers.value.length > 0) {
-    pickPlayerCount.value = Math.min(chosen.suggestedPlayers, nonHostPlayers.value.length)
-  }
+  gamePickReason.value = chosen ? reason : null
+}
+
+function applySuggestedCount() {
+  if (!pickedTemplate.value?.suggestedPlayers || nonHostPlayers.value.length === 0) return
+  pickPlayerCount.value = Math.max(
+    1,
+    Math.min(pickedTemplate.value.suggestedPlayers, nonHostPlayers.value.length),
+  )
 }
 
 function pickSmartRandomPlayers() {
   const pool = [...nonHostPlayers.value]
   if (pool.length === 0) {
     pickedPlayers.value = []
+    pickedPlayerDetails.value = []
+    playerPickSummary.value = 'Geen spelers (exclusief host) beschikbaar in Deel 3.'
     return
   }
 
-  const targetCount = Math.max(1, Math.min(pickPlayerCount.value || 1, pool.length))
+  const requested = Number(pickPlayerCount.value) || 1
+  const targetCount = Math.max(1, Math.min(requested, pool.length))
+  pickPlayerCount.value = targetCount
 
-  // Tel hoe vaak elke speler in recente rondes meedeed (host telt NOOIT mee)
-  const playCounts = new Map<string, number>()
+  const recentRounds = getSortedRoundsNewestFirst().slice(0, 6)
+  const latestRound = recentRounds[0] ?? null
   const lastRoundIds = new Set<string>(
-    props.rounds[0]?.participantIds ?? props.rounds[0]?.participants?.map((p) => p.id) ?? [],
+    latestRound?.participantIds ?? latestRound?.participants?.map((p) => p.id) ?? [],
   )
 
-  for (const r of props.rounds.slice(0, 6)) {
+  const playCounts = new Map<string, number>()
+  for (const r of recentRounds) {
     const ids = r.participantIds ?? r.participants?.map((p) => p.id) ?? []
     for (const id of ids) {
       playCounts.set(id, (playCounts.get(id) ?? 0) + 1)
     }
   }
 
-  // Sorteer op minste beurten + niet in vorige ronde + willekeurige jitter voor eerlijke variatie
+  // Sorteer op minste recente beurten + niet in vorige ronde + lichte jitter voor eerlijke variatie
   const scored = pool.map((p) => {
     const baseCount = playCounts.get(p.id) ?? 0
-    const playedLastPenalty = lastRoundIds.has(p.id) ? 0.85 : 0
-    const jitter = Math.random() * 1.15
+    const playedLast = lastRoundIds.has(p.id)
+    const playedLastPenalty = playedLast ? 0.85 : 0
+    const jitter = Math.random() * 0.75
     return {
       player: p,
+      recentCount: baseCount,
+      playedLastRound: playedLast,
       weight: baseCount + playedLastPenalty + jitter,
     }
   })
 
   scored.sort((a, b) => a.weight - b.weight)
-  pickedPlayers.value = scored.slice(0, targetCount).map((s) => s.player)
+  const chosen = scored.slice(0, targetCount)
+
+  pickedPlayers.value = chosen.map((s) => s.player)
+  pickedPlayerDetails.value = chosen.map((s) => ({
+    player: s.player,
+    recentCount: s.recentCount,
+    playedLastRound: s.playedLastRound,
+  }))
+
+  const skippedLastRound = chosen.filter((c) => !c.playedLastRound).length
+  if (recentRounds.length === 0) {
+    playerPickSummary.value = `${chosen.length} van ${pool.length} spelers eerlijk willekeurig gekozen (host uitgesloten).`
+  } else {
+    playerPickSummary.value =
+      `${chosen.length} van ${pool.length} spelers gekozen op basis van minste beurten in de laatste ${recentRounds.length} ronde(s) ` +
+      `(${skippedLastRound} niet actief in de vorige ronde "${latestRound?.title ?? 'vorige'}", host uitgesloten).`
+  }
 }
 
 function runBothRandomizers() {
@@ -370,14 +432,25 @@ function reusePastRound(round: Round) {
           </div>
 
           <div v-if="pickedTemplate" class="picked-card">
-            <span class="gd-badge" :class="getRoundCategoryConfig(pickedTemplate.category).badgeClass">
-              {{ pickedTemplate.category }}
-            </span>
+            <div class="picked-top-row">
+              <span class="gd-badge" :class="getRoundCategoryConfig(pickedTemplate.category).badgeClass">
+                {{ pickedTemplate.category }}
+              </span>
+              <button
+                v-if="pickedTemplate.suggestedPlayers && pickedTemplate.suggestedPlayers !== pickPlayerCount"
+                type="button"
+                class="gd-btn gd-btn-sm gd-btn-ghost"
+                @click="applySuggestedCount"
+              >
+                Aanbevolen: {{ pickedTemplate.suggestedPlayers }} spelers (overzetten)
+              </button>
+            </div>
             <strong>{{ pickedTemplate.title }}</strong>
             <p class="muted-note">{{ pickedTemplate.description }}</p>
+            <p v-if="gamePickReason" class="pick-reason">{{ gamePickReason }}</p>
           </div>
           <div v-else class="empty-inline">
-            Klik op "Kies Game" om slim een game uit de templates te trekken.
+            {{ gamePickReason || 'Klik op "Kies Game" om slim een game uit de templates te trekken.' }}
           </div>
         </div>
 
@@ -406,17 +479,23 @@ function reusePastRound(round: Round) {
             </div>
           </div>
 
-          <div v-if="pickedPlayers.length > 0" class="picked-players">
-            <span
-              v-for="p in pickedPlayers"
-              :key="p.id"
-              class="gd-badge gd-badge-emerald"
-            >
-              {{ p.displayName }}
-            </span>
+          <div v-if="pickedPlayerDetails.length > 0" class="picked-players-wrap">
+            <div class="picked-players">
+              <span
+                v-for="item in pickedPlayerDetails"
+                :key="item.player.id"
+                class="gd-badge gd-badge-emerald"
+              >
+                {{ item.player.displayName }}
+                <small class="pick-meta">
+                  ({{ item.recentCount }}× recent{{ item.playedLastRound ? ' • ook vorige' : '' }})
+                </small>
+              </span>
+            </div>
+            <p v-if="playerPickSummary" class="pick-reason">{{ playerPickSummary }}</p>
           </div>
           <div v-else class="empty-inline">
-            Kies het aantal spelers en klik op "Kies Spelers".
+            {{ playerPickSummary || 'Kies het aantal spelers en klik op "Kies Spelers".' }}
           </div>
         </div>
       </div>
@@ -461,6 +540,7 @@ function reusePastRound(round: Round) {
                 v-model="tplForm.title"
                 type="text"
                 class="gd-input"
+                autocomplete="off"
                 placeholder="Bijv. Mario Kart Toernooi"
                 required
               />
@@ -479,7 +559,13 @@ function reusePastRound(round: Round) {
 
           <div v-if="tplForm.category === 'CUSTOM'" class="gd-field">
             <label class="gd-label" for="tpl-custom-cat">Custom Categorie</label>
-            <input id="tpl-custom-cat" v-model="tplForm.customCategory" type="text" class="gd-input" />
+            <input
+              id="tpl-custom-cat"
+              v-model="tplForm.customCategory"
+              type="text"
+              class="gd-input"
+              autocomplete="off"
+            />
           </div>
 
           <div class="tpl-row-2">
@@ -490,6 +576,7 @@ function reusePastRound(round: Round) {
                 v-model="tplForm.gameUrl"
                 type="url"
                 class="gd-input"
+                autocomplete="url"
                 placeholder="https://..."
               />
             </div>
@@ -517,6 +604,7 @@ function reusePastRound(round: Round) {
               v-model="tplForm.rules"
               type="text"
               class="gd-input"
+              autocomplete="off"
               placeholder="Korte regels of puntentip"
             />
           </div>
@@ -717,10 +805,42 @@ function reusePastRound(round: Round) {
   align-items: flex-start;
 }
 
+.picked-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.picked-players-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
 .picked-players {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
+}
+
+.pick-meta {
+  font-weight: 500;
+  opacity: 0.85;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.pick-reason {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  width: 100%;
 }
 
 .randomizer-footer {
